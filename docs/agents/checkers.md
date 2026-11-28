@@ -74,3 +74,22 @@ differently: `overload.rs` `match_call_candidate_impl` still prepends a `Receive
 as argument 0 when its type is known, as 0.25.1 did. A new site that pairs arguments with params
 reads `CallAlignment`, with a test per cell: a hand-written argument → param map that reused the
 param → argument offsets was #76's bug, and in `vm.rs`, #77's.
+
+## `redundant-return-value` / `missing-return-value`
+
+1. `check/checker/check_return_count.rs`: for each closure, `return_expectation_of` turns the
+   declared return into a `min`/`max` count. A declared `nil` (or a field typed `fun()` with no
+   return list) means "at most 0".
+2. The declared return comes from `declared_return_type`: the closure's own `---@return` wins; a
+   closure with `---@overload`s and no `---@return` is skipped; otherwise it asks
+   `semantic_model/signature.rs` `expected_member_signatures_for_closure` and needs exactly one
+   signature.
+3. `expected_member_signatures_for_closure` looks, in order, at a `---@type` on the local, an
+   inline `---@type` on a table field, the closure's own overloads, and then the member's owner
+   type. For a table-literal field (`SemanticId::Member`) it tries `expected_table_of_closure` and
+   then falls back to `type_of_decl` of the local the literal initializes. On an un-annotated
+   literal that type is the literal itself, so the closure is checked against **its own inferred
+   signature** (#108): the check can only report what inference got wrong.
+4. That inferred return is `semantic_model/infer/vm.rs` `compute_closure_return_type_with_env`,
+   which joins each `return`'s slots and skips an `unknown`/`any` alternative. `return nil` plus
+   `return p` (untyped `p`) therefore infers `nil`, and step 1 reads it as "at most 0" (#107).

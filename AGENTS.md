@@ -104,7 +104,9 @@ enforces headroom and `lab.BLOWUPS` (never upstream/0.25.1 over mason.nvim). Out
 
 ## Layout
 
-Main checkout `~/code/rust/emmylua-analyzer-rust` on `main` (upstream); this worktree
+Main checkout `~/code/rust/emmylua-analyzer-rust` on a local `main` that is not kept current: an old
+upstream commit, not upstream's current source. That is the detached worktree `upstream-main`, which
+`gndx builds emmylua upstream` checks out at origin/main (`--fetch` to refresh it). This worktree
 `~/code/rust/emmylua-analyzer-rust-worktrees/main`; topic and scratch worktrees beside it, each
 with its own `target/`. Remotes: `marek` = this fork, `origin` = upstream. An upstream-PR branch
 starts with no tracking, so a bare `git push` goes nowhere; its first push is
