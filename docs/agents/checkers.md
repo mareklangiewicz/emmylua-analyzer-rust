@@ -93,3 +93,12 @@ param → argument offsets was #76's bug, and in `vm.rs`, #77's.
 4. That inferred return is `semantic_model/infer/vm.rs` `compute_closure_return_type_with_env`,
    which joins each `return`'s slots and skips an `unknown`/`any` alternative. `return nil` plus
    `return p` (untyped `p`) therefore infers `nil`, and step 1 reads it as "at most 0" (#107).
+
+## `type-not-found` on a description that starts with `in`
+
+`---@field size integer in bytes` reports `Type 'bytes' not found`. The cause is in the parser,
+not a checker: `in` is a binary type operator (`aType in bType`, `emmylua_parser/src/kind/mod.rs`
+`LuaTypeBinaryOperator::In`), so `integer in bytes` is read as one type. No other common first
+word does this (`of`, `or`, `and`, `is`, `as`, `not`, `to`, `for`, `the` were probed). 0.25.1,
+upstream 21fd0142 and fork fea9ffdf all behave the same, so it is by design, not a regression.
+In our annotations, start such a description with `#` (`---@field size integer # in bytes`).
