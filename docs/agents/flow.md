@@ -185,6 +185,34 @@ The assumptions, as measured (#72):
   upstream's design. The old widening instead gave a fork-only false `param-type-mismatch`
   (`integer?` / `number`) there. Both earlier attempts changed the captured path as well, through
   the shared function, and the captured half is where their false hits came from (W3).
+  The 12 corpus rows on which 2d482124's loop path differs from upstream (2026-11-29, 10 source
+  lines) hold no new engine fault. Each comes from an older rule whose result the old widening
+  after a loop hid or displayed differently:
+  - blink.cmp `lib/utils.lua` 110–123 (7 rows on 5 lines; 110 and 123 hold two each): the nil
+    is `get_cursor()[2]` on `number[]`. The `context` module is an un-annotated `local context =
+    {}` whose `get_cursor` body returns `c and {…} or unknown`. The fork types its call by a
+    same-named `---@field get_cursor fun(): number[]` of a class not attached to it. Upstream does
+    the same only when the return is wholly `unknown`. That by-name typing is a gap of its own
+    (not traced in code). The `integer?`/`number?` rows on 110 and 123 are the number-vs-integer
+    hit that upstream also reports, now with the nil.
+  - which-key `layout.lua:138`: the read after the inner `for i` loop, along the path that skips
+    it, where `value = row[c]` is `string?`. The fork checks an array-append literal (`line[#line
+    + 1] = {…}`); upstream does not (commit not identified). 0.25.1 reports the same nil.
+  - oil `view.lua:257`: `min_col = ranges.name[1]` is `integer?`, kept through the loop (read from
+    the source, not reduced). 0.25.1 reports it.
+  - diffview `arg_parser.lua:362`: true. `divideridx = math.huge` is a float in an `integer`
+    field. The fork joins `number` with `integer` to `number` (e16e0870); upstream joins them to
+    `integer`. The hit was reported before 2d482124 too, as `arg_lead: (unknown|string)`. Why
+    0.25.1 is silent in situ is not reduced.
+  - lualine `utils/loader.lua:255`: 5fee5da6, where a bare `local` is nil on the skip path. Upstream
+    reads `unknown` there, and the merge with `any` absorbs it. True on its shape. False in situ
+    through the `file_found` ↔ `retval` link only (assuming `dofile` returns a table). Pin
+    `test_uninitialized_local_keeps_nil_beside_any`, whose post-loop row goes red when the loop
+    path drops the nil again.
+  - diffs `hunks.lua:237`: one hit on every build. Only its message changed.
+
+  The corpus `agrees`/`differs` tag compares message text, so 0.25.1's older wording reads as
+  `differs`.
 - **W3.** The declaration's type stands for a read inside a capturing closure. False: the code
   often rules the `nil` out *before* the closure exists (neovim `vim/text.lua:204`, `prefix =
   prefix and prefix or ' '`; `treesitter/dev.lua:411`), but the base is still the initializer's

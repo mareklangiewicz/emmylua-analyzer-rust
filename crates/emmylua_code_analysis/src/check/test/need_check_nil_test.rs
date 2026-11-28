@@ -2669,6 +2669,61 @@ mod test {
         }
     }
 
+    /// A bare `local` is nil on the path that skips its assignment (5fee5da6), also beside an `any`
+    /// value: the read is `any?`. Upstream reads the bare local as `unknown` there, and the merge
+    /// with `any` absorbs it. The post-loop row is the fork-only lualine `utils/loader.lua:255`
+    /// return-type-mismatch, which 2d482124 exposed: before it, the widening after the loop dropped
+    /// that nil. Its nil reaches only along `not found`, a link a per-variable join loses.
+    #[test]
+    fn test_uninitialized_local_keeps_nil_beside_any() {
+        let mut ws = VirtualWorkspace::new_with_init_std_lib();
+        assert!(!ws.has_no_diagnostic(
+            DiagnosticCode::NeedCheckNil,
+            r#"
+            ---@param c boolean
+            local function h(c)
+                local r
+                if c then r = dofile('a') end
+                return r.x
+            end
+            "#,
+        ));
+        // Control: assigned on every path, so no nil reaches.
+        assert!(ws.has_no_diagnostic(
+            DiagnosticCode::NeedCheckNil,
+            r#"
+            ---@param c boolean
+            local function h(c)
+                local r
+                if c then r = dofile('a') else r = dofile('b') end
+                return r.x
+            end
+            "#,
+        ));
+        assert!(!ws.has_no_diagnostic(
+            DiagnosticCode::ReturnTypeMismatch,
+            r#"
+            ---@param files string[]
+            ---@return table
+            local function load(files)
+                local retval
+                local found = false
+                for _, file in ipairs(files) do
+                    if file ~= "x" then
+                        retval = dofile(file)
+                        found = true
+                        break
+                    end
+                end
+                if not found then
+                    retval = dofile(files[1])
+                end
+                return retval
+            end
+            "#,
+        ));
+    }
+
     /// The loop-carried kind of `to` in a `find` loop is `integer?`, not a widened `number`: the
     /// old `nil` -> `unknown` widening made `to + 1` a `number` and reported a fork-only
     /// `param-type-mismatch` on `s:find(p, to + 1)` (lazy.nvim `view/text.lua`, reduced; #72).
