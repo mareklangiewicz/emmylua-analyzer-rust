@@ -497,9 +497,15 @@ impl FileFacts {
 
     /// Finds the first declaration by name (any kind, in this file).
     pub fn decl_named(&self, name: &str) -> Option<&Decl> {
-        let indices = find_bucket(&self.decl_by_name, &SmolStr::new(name))?;
-        let first = *indices.first()? as usize;
-        self.decls.get(first)
+        self.decls_named(name).next()
+    }
+
+    /// Every decl named `name` in this file, in source order.
+    pub fn decls_named(&self, name: &str) -> impl Iterator<Item = &Decl> {
+        find_bucket(&self.decl_by_name, &SmolStr::new(name))
+            .into_iter()
+            .flatten()
+            .filter_map(|&index| self.decls.get(index as usize))
     }
 
     pub fn signature_by_closure(&self, closure_syntax: LuaSyntaxId) -> Option<&Signature> {

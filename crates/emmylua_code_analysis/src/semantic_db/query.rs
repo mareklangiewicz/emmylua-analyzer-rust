@@ -3040,10 +3040,7 @@ fn member_expected_returns(
     config: &Emmyrc,
     closure_syntax: LuaSyntaxId,
 ) -> Option<Vec<TypeShell>> {
-    let member = facts
-        .members
-        .iter()
-        .find(|member| member.value_syntax == Some(closure_syntax))?;
+    let member = facts.member_by_value_syntax(closure_syntax)?;
     // Only the classes annotating the owner's declaration: a same-named field on any
     // other class in this file is no evidence about this table (#111). Narrower than the
     // params path (`expected_member_signatures_for_closure`): a global owner is matched by
@@ -3053,9 +3050,8 @@ fn member_expected_returns(
     let owner_decls: Vec<&Decl> = match &member.owner {
         SemanticId::Decl(_) => facts.decl_by_id(&member.owner).into_iter().collect(),
         SemanticId::Name(name) => facts
-            .decls
-            .iter()
-            .filter(|decl| decl.kind == DeclKind::Global && decl.name == **name)
+            .decls_named(name)
+            .filter(|decl| decl.kind == DeclKind::Global)
             .collect(),
         _ => Vec::new(),
     };
@@ -3065,6 +3061,9 @@ fn member_expected_returns(
         .flat_map(|syntax| facts.type_defs_by_owner_syntax(syntax))
         .map(|def| &def.id)
         .collect();
+    if owner_class_ids.is_empty() {
+        return None;
+    }
     for field in facts
         .members
         .iter()
