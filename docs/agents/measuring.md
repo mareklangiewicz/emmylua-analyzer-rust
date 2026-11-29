@@ -41,7 +41,14 @@ read the section for the path you are on.
 - Before pinning a fixture as a test, map its class: `probe` variants that each change one feature
   (annotated or not, before or after the write, straight-line or conditional), then pin the
   smallest cells that tell the builds apart (#41: a 36-variant grid showed that on main, `---@type`
-  on the write decides whether a read before it goes wrong).
+  on the write decides whether a read before it goes wrong). A pin for a rule an older commit made
+  is a row of that commit's test (`git show C | grep 'fn test'`), not a new test.
+- A corpus line one build reports and another doesn't reduces from its real tree first:
+  `reduce TREE CODE --mark=TEXT --message=TEXT --bin=A --unless-bin=B` keeps only what tells A from
+  B. A hand-written fixture comes second: two written from reading blink.cmp and which-key showed
+  upstream agreeing with the fork, and the reductions found the cause in another file (#72, #111).
+  Keep `--message` on: without it, the which-key reduction cut the `local` and kept the hit through
+  an undefined global, which is another mechanism.
 - A cause stays a hypothesis until its control goes green: the bug's own cell minus the suspected
   feature, nothing else changed. A control that varies another feature says nothing about the cause
   (#78 blamed the receiver of `M:f()`; its controls `M:g()` and `M.f()` changed the params and the

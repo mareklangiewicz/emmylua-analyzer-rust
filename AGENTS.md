@@ -37,7 +37,8 @@ start at pinned issue #1. Commands: `gndx emmylua --help`, `gndx builds emmylua 
 - A fixture is evidence for its own shape only. NOT RED on a build (`test --red-revert`, `probe`)
   says that shape passes there, not that the class is absent: the corpus diff decides. For #41,
   `--red-revert` was NOT RED on the fork while the fork corpus held all 146 false hits.
-- Spend CPU on the narrow loop. Reduce each added corpus line to a fixture, iterate with
+- Spend CPU on the narrow loop. Reduce each added corpus line to a fixture (from its real tree,
+  `reduce --unless-bin`, see `measuring.md`), iterate with
   `gndx emmylua test --filter=…` and `corpus run LABEL BIN --trees=a,b` (diffed against today's full
   run), and run the full corpus and the full test suite once, before the commit.
 - `docs/agents/measuring.md`, one section per path: a corpus base or diff (stale base, exit 2,

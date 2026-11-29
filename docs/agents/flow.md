@@ -3,7 +3,8 @@
 How a member read like `t.x` gets its flow-sensitive type, and what each piece assumes. Read this
 before fixing a narrowing bug (need-check-nil, unnecessary-if, a lost guard, a wrong value after a
 write), then place the bug in it: name the piece and the assumption it breaks. Written for #43;
-line numbers are at fork `4f768591`, "main" means upstream main `41366714`.
+line numbers are at fork `4f768591`, "main" means upstream main `41366714`. Per-row corpus
+detail (which tree, which line, which build) goes in the tracker issue, not here.
 
 ## 1. The read layer picks a subject (`type_of_expr_at_node`, flow.rs:987)
 
