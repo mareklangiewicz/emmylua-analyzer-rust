@@ -775,6 +775,11 @@ fn test_uninitialized_local_is_nil_on_unassigned_path() {
         DiagnosticCode::NeedCheckNil,
         "---@param t table\nlocal function g(t)\n  local v\n  if t.a then\n    v = t.b\n  else\n    v = t.c\n  end\n  return v.x\nend",
     ));
+    // An `any` value is not `unknown`: the skip path's nil stays beside it (`any?`).
+    assert!(!ws.has_no_diagnostic(
+        DiagnosticCode::NeedCheckNil,
+        "---@param c boolean\nlocal function h(c)\n  local r\n  if c then r = dofile('a') end\n  return r.x\nend",
+    ));
     // Assigned on every path: truthy.
     assert!(!ws.has_no_diagnostic(
         DiagnosticCode::UnnecessaryIf,
