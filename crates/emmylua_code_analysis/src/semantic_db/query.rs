@@ -3031,7 +3031,8 @@ pub(crate) fn closure_can_fall_through(
 }
 
 /// When a member implementation function (`function Test.e()`) has no `---@return`, use the return type
-/// of the same-named `---@field e fun(): ...` as this implementation's signature return.
+/// of the same-named `---@field e fun(): ...` on the class annotating `Test` as this implementation's
+/// signature return.
 fn member_expected_returns(
     db: &SemanticDatabase,
     facts: &FileFacts,
@@ -3043,11 +3044,27 @@ fn member_expected_returns(
         .members
         .iter()
         .find(|member| member.value_syntax == Some(closure_syntax))?;
+    // Only the classes annotating the owner's declaration: a same-named field on any
+    // other class in this file is no evidence about this table (#111).
+    let owner_decls: Vec<&Decl> = match &member.owner {
+        SemanticId::Decl(_) => facts.decl_by_id(&member.owner).into_iter().collect(),
+        SemanticId::Name(name) => facts
+            .decls
+            .iter()
+            .filter(|decl| decl.kind == DeclKind::Global && decl.name == **name)
+            .collect(),
+        _ => Vec::new(),
+    };
+    let owner_types: Vec<&SemanticId> = owner_decls
+        .iter()
+        .filter_map(|decl| decl.owner_syntax)
+        .flat_map(|syntax| facts.type_defs_by_owner_syntax(syntax))
+        .map(|def| &def.id)
+        .collect();
     for field in facts
         .members
         .iter()
-        .filter(|field| field.key == member.key && field.owner != member.owner)
-        .filter(|field| matches!(&field.owner, SemanticId::TypeDef(_)))
+        .filter(|field| field.key == member.key && owner_types.contains(&&field.owner))
     {
         let shell = member_type(db, file, config, field.id.clone());
         for candidate in shell.candidates {

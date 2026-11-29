@@ -4859,4 +4859,70 @@ return t
         // 0-based: 3 header lines, the methods, `---@type string`, then `local s = C.x`.
         assert_eq!(lines, [METHODS + 4]);
     }
+
+    // #111: a function on a plain table whose return is unknown must not take
+    // the return of an unrelated class's same-named `---@field`.
+    #[test]
+    fn test_unknown_return_ignores_unrelated_same_named_field() {
+        let source = |field: &str| {
+            format!(
+                r#"
+            ---@class UnrelatedCtx
+            ---@field {field} fun(): string
+
+            local other = {{}}
+            function other.get_cursor()
+                return undefined_thing
+            end
+            ---@type boolean
+            local whole = other.get_cursor()
+            return whole
+            "#
+            )
+        };
+        let control = check_source(&source("get_cursor_renamed"));
+        assert_eq!(
+            crate::check::test::messages_by_code(&control, DiagnosticCode::AssignTypeMismatch),
+            Vec::<&str>::new(),
+            "control"
+        );
+        let diagnostics = check_source(&source("get_cursor"));
+        assert_eq!(
+            crate::check::test::messages_by_code(&diagnostics, DiagnosticCode::AssignTypeMismatch),
+            Vec::<&str>::new(),
+            "{diagnostics:#?}"
+        );
+    }
+
+    // #111: the case `member_expected_returns` exists for: the field is on the class
+    // attached to the table, as a local and as a global.
+    #[test]
+    fn test_unknown_return_takes_attached_class_field() {
+        for decl in ["local Ctx = {}", "Ctx = {}"] {
+            let source = format!(
+                r#"
+            ---@class Ctx
+            ---@field get_cursor fun(): string
+            {decl}
+            function Ctx.get_cursor()
+                return undefined_thing
+            end
+            ---@type boolean
+            local whole = Ctx.get_cursor()
+            return whole
+            "#
+            );
+            let diagnostics = check_source(&source);
+            assert_eq!(
+                crate::check::test::messages_by_code(
+                    &diagnostics,
+                    DiagnosticCode::AssignTypeMismatch
+                ),
+                vec![
+                    "expected `boolean` but found `string`.\n  expected `boolean`, found `string`"
+                ],
+                "{decl}"
+            );
+        }
+    }
 }
