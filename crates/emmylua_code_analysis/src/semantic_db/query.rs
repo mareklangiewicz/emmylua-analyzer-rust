@@ -3045,7 +3045,11 @@ fn member_expected_returns(
         .iter()
         .find(|member| member.value_syntax == Some(closure_syntax))?;
     // Only the classes annotating the owner's declaration: a same-named field on any
-    // other class in this file is no evidence about this table (#111).
+    // other class in this file is no evidence about this table (#111). Narrower than the
+    // params path (`expected_member_signatures_for_closure`): a global owner is matched by
+    // this file's decls only, and a nested owner (`function M.E.f()`, `Member`) gets no
+    // class, so a `---@class` on `M.E = {}` is not read here; upstream misses it too.
+    // A closure-valued member is never `TypeDef`-owned.
     let owner_decls: Vec<&Decl> = match &member.owner {
         SemanticId::Decl(_) => facts.decl_by_id(&member.owner).into_iter().collect(),
         SemanticId::Name(name) => facts
@@ -3055,7 +3059,7 @@ fn member_expected_returns(
             .collect(),
         _ => Vec::new(),
     };
-    let owner_types: Vec<&SemanticId> = owner_decls
+    let owner_class_ids: Vec<&SemanticId> = owner_decls
         .iter()
         .filter_map(|decl| decl.owner_syntax)
         .flat_map(|syntax| facts.type_defs_by_owner_syntax(syntax))
@@ -3064,7 +3068,7 @@ fn member_expected_returns(
     for field in facts
         .members
         .iter()
-        .filter(|field| field.key == member.key && owner_types.contains(&&field.owner))
+        .filter(|field| field.key == member.key && owner_class_ids.contains(&&field.owner))
     {
         let shell = member_type(db, file, config, field.id.clone());
         for candidate in shell.candidates {

@@ -1,7 +1,8 @@
 #[cfg(test)]
 mod tests {
     use crate::check::test::{
-        assert_clean_cases, check_source, check_source_with_emmyrc, count_by_code, texts_by_code,
+        assert_clean_cases, check_source, check_source_with_emmyrc, count_by_code,
+        messages_by_code, texts_by_code,
     };
     use crate::{DiagnosticCode, Emmyrc, LuaMemberKey, LuaType, VirtualWorkspace};
     use tokio_util::sync::CancellationToken;
@@ -4860,38 +4861,55 @@ return t
         assert_eq!(lines, [METHODS + 4]);
     }
 
-    // #111: a function on a plain table whose return is unknown must not take
-    // the return of an unrelated class's same-named `---@field`.
+    // #111: a member function whose return is unknown, or has an unknown row, must not
+    // take the return of an unrelated class's same-named `---@field`: each case reads as
+    // its control, the same file with the field renamed. A leading blank line keeps the class
+    // off the table's statement: without it the class annotates `other` and the field is right.
     #[test]
     fn test_unknown_return_ignores_unrelated_same_named_field() {
-        let source = |field: &str| {
-            format!(
-                r#"
-            ---@class UnrelatedCtx
-            ---@field {field} fun(): string
-
-            local other = {{}}
-            function other.get_cursor()
-                return undefined_thing
-            end
-            ---@type boolean
-            local whole = other.get_cursor()
-            return whole
-            "#
-            )
-        };
-        let control = check_source(&source("get_cursor_renamed"));
-        assert_eq!(
-            crate::check::test::messages_by_code(&control, DiagnosticCode::AssignTypeMismatch),
-            Vec::<&str>::new(),
-            "control"
-        );
-        let diagnostics = check_source(&source("get_cursor"));
-        assert_eq!(
-            crate::check::test::messages_by_code(&diagnostics, DiagnosticCode::AssignTypeMismatch),
-            Vec::<&str>::new(),
-            "{diagnostics:#?}"
-        );
+        let cases = [
+            // Wholly unknown (upstream did this too).
+            (
+                "\nlocal other = {}",
+                "function other.get_cursor() return undefined_thing end",
+                "other.get_cursor()",
+            ),
+            // A row that is unknown (the fork only): the call reads the body's own rows.
+            (
+                "\nlocal other = {}",
+                "function other.get_cursor() return other.mode == 'x' and { 1, 2 } or undefined_thing end",
+                "other.get_cursor()",
+            ),
+            // Nested: the class annotates the root table `M`, but the function is on `M.E`.
+            (
+                "local M = {}\nM.E = {}",
+                "function M.E.get_cursor() return undefined_thing end",
+                "M.E.get_cursor()",
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (table, function, call) in cases {
+            let messages = |field: &str| {
+                let source = format!(
+                    "---@class UnrelatedCtx\n---@field {field} fun(): string\n{table}\n{function}\n---@type boolean\nlocal whole = {call}\nreturn whole\n"
+                );
+                messages_by_code(&check_source(&source), DiagnosticCode::AssignTypeMismatch)
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            };
+            let control = messages("get_cursor_renamed");
+            assert!(
+                control.iter().all(|message| !message.contains("`string`")),
+                "{function}: control {control:?}"
+            );
+            let found = messages("get_cursor");
+            if found != control {
+                wrong.push((function, found, control));
+            }
+        }
+        let rows: Vec<_> = wrong.iter().map(|(function, ..)| *function).collect();
+        assert!(wrong.is_empty(), "{rows:?} {wrong:?}");
     }
 
     // #111: the case `member_expected_returns` exists for: the field is on the class
@@ -4914,10 +4932,7 @@ return t
             );
             let diagnostics = check_source(&source);
             assert_eq!(
-                crate::check::test::messages_by_code(
-                    &diagnostics,
-                    DiagnosticCode::AssignTypeMismatch
-                ),
+                messages_by_code(&diagnostics, DiagnosticCode::AssignTypeMismatch),
                 vec![
                     "expected `boolean` but found `string`.\n  expected `boolean`, found `string`"
                 ],
