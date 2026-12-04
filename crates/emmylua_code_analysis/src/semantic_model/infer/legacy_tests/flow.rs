@@ -262,6 +262,17 @@ mod test {
         ));
     }
 
+    /// `---@cast t T` replaces what `t` holds, so a read of `t[1]` after it is `T`'s field, as
+    /// after `t = value`, even when a later write to `t[1]` sends the read through the member
+    /// walk (#114, neovim lsp/util.lua:795).
+    #[test]
+    fn test_member_read_after_a_cast_of_its_owner_reads_the_cast_type() {
+        let mut ws = VirtualWorkspace::new();
+        let code = "---@alias uinteger integer\n---@param offset integer\nlocal function take(offset) end\n---@param label string|[uinteger, uinteger]\n---@param n integer\nlocal function f(label, n)\n  local active_offset ---@type [integer, integer]?\n  if type(label) == 'table' then\n    active_offset = label\n  end\n  if active_offset then\n    ---@cast active_offset [integer, integer]\n    if n ~= 0 then\n      active_offset[1] = active_offset[1] + n\n    end\n    take(active_offset[1])\n  end\nend\nreturn f\n";
+        assert!(ws.has_no_diagnostic(DiagnosticCode::AssignTypeMismatch, code));
+        assert!(ws.has_no_diagnostic(DiagnosticCode::ParamTypeMismatch, code));
+    }
+
     /// A write on a branch that returned does not reach a read after the branch: `ctx.current`
     /// there reads its declared `Br`, not the `{ arms = {} }` literal (#49, luagnd onest.lua:174).
     #[test]

@@ -3717,6 +3717,10 @@ fn trace_member_uncached(
                 }
             }
             FlowNodeKind::TagCast(cast_ptr) => {
+                if let Some(write) = owner_cast_write(model, access, cast_ptr) {
+                    return Ok(invalidated_member_type(model, member, write, current)
+                        .map(|ty| finalize(model, ty, path)));
+                }
                 collect_member_cast(model, member, access, cast_ptr, path);
             }
             FlowNodeKind::TrueCondition(cond_ptr) => {
@@ -3996,6 +4000,23 @@ fn narrowed_member_id(
         .member_infos_with_key(&prefix_ty, &key)
         .into_iter()
         .find_map(|info| info.id)
+}
+
+/// `---@cast t T` where the read is `t.x`: the cast replaces what `t` holds, so it ends the member
+/// walk like `t = value` does (`ReplacesOwner`), and the read is `x` of `t` after the cast.
+fn owner_cast_write(
+    model: &SemanticModel,
+    access: Option<&LuaIndexExpr>,
+    cast_ptr: &emmylua_parser::LuaAstPtr<emmylua_parser::LuaDocTagCast>,
+) -> Option<MemberWrite> {
+    let access = access?;
+    let cast = cast_ptr.to_node(&model.chunk()?)?;
+    let LuaExpr::NameExpr(name) = cast.get_key_expr()? else {
+        return None;
+    };
+    let cast_decl = model.resolve_name(name.get_position())?;
+    let (owner, keys) = index_access_path(model, &LuaExpr::IndexExpr(access.clone()))?;
+    (owner == cast_decl).then_some(MemberWrite::ReplacesOwner { owner, keys })
 }
 
 /// `---@cast t.x +T`: after matching a member, add T to the path type. The cast's path
