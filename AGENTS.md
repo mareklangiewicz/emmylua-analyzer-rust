@@ -113,8 +113,9 @@ enforces headroom and `lab.BLOWUPS` (never upstream/0.25.1 over mason.nvim). Out
 - A flow or narrowing bug (need-check-nil, unnecessary-if, a lost guard, a wrong value after a
   member write, a local widened in a loop or a closure) starts with `docs/agents/flow.md`: place the bug in it (the piece and the
   assumption it breaks) before fixing a symptom.
-- A diagnostic reported on the wrong line, with the wrong message, or not at all, or a generic
-  bound or substituted wrong: start with `docs/agents/checkers.md`, which names the function that
+- A diagnostic reported on the wrong line, with the wrong message, or not at all, a generic
+  bound or substituted wrong, or a hit that comes and goes between checkouts (file order): start
+  with `docs/agents/checkers.md`, which names the function that
   decides each code's hits and how generic ids collide.
 - `rowan` `token_at_offset` scans children linearly: a root lookup per read is O(n²). Use
   `covering_element` (as in the fork's `flow::token_right_of`).

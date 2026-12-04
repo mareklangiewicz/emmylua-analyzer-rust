@@ -102,3 +102,25 @@ not a checker: `in` is a binary type operator (`aType in bType`, `emmylua_parser
 word does this (`of`, `or`, `and`, `is`, `as`, `not`, `to`, `for`, `the` were probed). 0.25.1,
 upstream 21fd0142 and fork fea9ffdf all behave the same, so it is by design, not a regression.
 In our annotations, start such a description with `#` (`---@field size integer # in bytes`).
+
+## A hit that depends on file order
+
+Symptom: a hit comes and goes between runs of one binary on different checkouts (two CI runners),
+while local reruns agree. A member with several same-key entries is read first-match in file-id
+order (`member_info`; for a module, `semantic_db/query.rs` `merge_canonical_members`), and file ids
+follow the load order. The usual trigger is a test's mock beside the annotated definition
+(`util.system = function(cb) end` next to `function M.system`): when the mock wins, a callback loses
+its param types. Measurements: #113, #17.
+
+- **Load order is the path order.** `vfs/loader.rs` sorts the workspace walk by file name
+  (5fb08c9a), so a flip now follows a path: reproduce it by moving a file to a path that sorts
+  differently (`a/spec.lua` vs `z/spec.lua`).
+- **A module's own file wins.** `merge_canonical_members` puts the module's own file first
+  (b7af797c), in either order. Globals and `@class` members are still first-match by path: a spec
+  that sorts first and writes `Util.system = …` to a global `Util` wins over the definition.
+- **Test with one `def_files` batch per order**, as `emmylua_check` loads a workspace
+  (`test_callback_param_typed_by_the_annotated_member_in_any_file_order`). One `def_file` per file
+  stayed GREEN on #113's bug in both orders.
+- **The loop on a real tree:** `gndx emmylua corpus shuffle TREE BINARY` checks the tree in several
+  creation orders; a count that changes between seeds is an order dependence. With the sorted
+  walk, only an order dependence inside the engine can still vary.
