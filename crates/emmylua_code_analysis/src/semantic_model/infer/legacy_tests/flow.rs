@@ -271,6 +271,12 @@ mod test {
         let code = "---@alias uinteger integer\n---@param offset integer\nlocal function take(offset) end\n---@param label string|[uinteger, uinteger]\n---@param n integer\nlocal function f(label, n)\n  local active_offset ---@type [integer, integer]?\n  if type(label) == 'table' then\n    active_offset = label\n  end\n  if active_offset then\n    ---@cast active_offset [integer, integer]\n    if n ~= 0 then\n      active_offset[1] = active_offset[1] + n\n    end\n    take(active_offset[1])\n  end\nend\nreturn f\n";
         assert!(ws.has_no_diagnostic(DiagnosticCode::AssignTypeMismatch, code));
         assert!(ws.has_no_diagnostic(DiagnosticCode::ParamTypeMismatch, code));
+        // A cast narrows the owner; it does not replace the object, so a member written before it
+        // keeps its value: `depth` stays `number`, not the class's `depth?` (snacks layout.lua:93).
+        assert!(ws.has_no_diagnostic(
+            DiagnosticCode::NeedCheckNil,
+            "---@class Win\n---@field depth? number\n\n---@class Box: Win\n---@field box string\n\n---@param box Win|Box\n---@param parent? Win\nlocal function update(box, parent)\n  box.depth = (parent and (parent.depth or 0) + 1) or 0\n  if box.box then\n    ---@cast box Box\n    local z = 50 + box.depth\n    box.depth = z\n  end\nend\nreturn update\n"
+        ));
     }
 
     /// A write on a branch that returned does not reach a read after the branch: `ctx.current`

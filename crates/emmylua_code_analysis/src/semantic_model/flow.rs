@@ -2491,17 +2491,27 @@ fn invalidated_member_type(
     at: FlowId,
 ) -> Option<LuaType> {
     if let MemberWrite::ReplacesOwner { owner, keys } = write
-        && !keys.iter().any(LuaMemberKey::is_none)
+        && let Some(ty) = replaced_owner_member_type(model, &owner, &keys, at)
     {
-        let owner_ty = type_of_decl_at_flow_id(model, &owner, at);
-        if let Some(ty) = keys
-            .iter()
-            .try_fold(owner_ty, |ty, key| model.member_type(&ty, key))
-        {
-            return Some(ty);
-        }
+        return Some(ty);
     }
     flow_member_value_type(model, member)
+}
+
+/// `keys` of what `owner` holds right after `at`; `None` when a key is dynamic or a field is
+/// missing.
+fn replaced_owner_member_type(
+    model: &SemanticModel,
+    owner: &SemanticId,
+    keys: &[LuaMemberKey],
+    at: FlowId,
+) -> Option<LuaType> {
+    if keys.iter().any(LuaMemberKey::is_none) {
+        return None;
+    }
+    let owner_ty = type_of_decl_at_flow_id(model, owner, at);
+    keys.iter()
+        .try_fold(owner_ty, |ty, key| model.member_type(&ty, key))
 }
 
 fn path_write_affects(
@@ -3717,9 +3727,42 @@ fn trace_member_uncached(
                 }
             }
             FlowNodeKind::TagCast(cast_ptr) => {
-                if let Some(write) = owner_cast_write(model, access, cast_ptr) {
-                    return Ok(invalidated_member_type(model, member, write, current)
-                        .map(|ty| finalize(model, ty, path)));
+                if let Some((owner, keys)) = owner_cast_path(model, access, cast_ptr)
+                    && let Some(FlowAntecedent::Single(before)) = &node.antecedent
+                {
+                    // The cast narrows what the owner holds; the object stays, so what the walk
+                    // knows about the member before it still holds, narrowed by the cast's field.
+                    let before = trace_member(
+                        model,
+                        member,
+                        access,
+                        tree,
+                        *before,
+                        visited,
+                        &mut PathState {
+                            ignore_guards: path.ignore_guards,
+                            ..PathState::default()
+                        },
+                    )?;
+                    let cast = replaced_owner_member_type(model, &owner, &keys, current);
+                    let ty = match (before, cast) {
+                        (Some(before), Some(cast)) => {
+                            let narrowed = narrow_intersect_types(before.clone(), cast.clone());
+                            if !narrowed.is_never() && !matches!(narrowed, LuaType::Unknown) {
+                                narrowed
+                            } else if model.type_check(&before, &cast) {
+                                // `number` written, `depth?: number` cast: the write is still there.
+                                before
+                            } else {
+                                cast
+                            }
+                        }
+                        (before, cast) => match before.or(cast) {
+                            Some(ty) => ty,
+                            None => return Ok(None),
+                        },
+                    };
+                    return Ok(Some(finalize(model, ty, path)));
                 }
                 collect_member_cast(model, member, access, cast_ptr, path);
             }
@@ -4002,13 +4045,12 @@ fn narrowed_member_id(
         .find_map(|info| info.id)
 }
 
-/// `---@cast t T` where the read is `t.x`: the cast replaces what `t` holds, so it ends the member
-/// walk like `t = value` does (`ReplacesOwner`), and the read is `x` of `t` after the cast.
-fn owner_cast_write(
+/// `---@cast t T` where the read is `t.x`: the read's owner and keys (`t`, `[x]`).
+fn owner_cast_path(
     model: &SemanticModel,
     access: Option<&LuaIndexExpr>,
     cast_ptr: &emmylua_parser::LuaAstPtr<emmylua_parser::LuaDocTagCast>,
-) -> Option<MemberWrite> {
+) -> Option<(SemanticId, Vec<LuaMemberKey>)> {
     let access = access?;
     let cast = cast_ptr.to_node(&model.chunk()?)?;
     let LuaExpr::NameExpr(name) = cast.get_key_expr()? else {
@@ -4016,7 +4058,7 @@ fn owner_cast_write(
     };
     let cast_decl = model.resolve_name(name.get_position())?;
     let (owner, keys) = index_access_path(model, &LuaExpr::IndexExpr(access.clone()))?;
-    (owner == cast_decl).then_some(MemberWrite::ReplacesOwner { owner, keys })
+    (owner == cast_decl).then_some((owner, keys))
 }
 
 /// `---@cast t.x +T`: after matching a member, add T to the path type. The cast's path
