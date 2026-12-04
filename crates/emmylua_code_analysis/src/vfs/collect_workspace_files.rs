@@ -486,13 +486,11 @@ mod tests {
         serde_json::from_str(json).unwrap()
     }
 
-    /// File ids follow the load order, and same-key members are read first-match in file-id
-    /// order: an unsorted walk (readdir order, which differs between filesystems) made results
-    /// differ between machines. The walk is by name, whatever order the files were created in.
+    /// The walk is by name, whatever order the files were created in (why: `vfs/loader.rs`).
     #[test]
     fn workspace_files_load_in_path_order_whatever_the_creation_order() {
         let workspace = TestWorkspace::new();
-        let mut names = vec![
+        let mut expected: Vec<PathBuf> = [
             "test/spec.lua",
             "lua/m/util.lua",
             "lua/m/main.lua",
@@ -503,10 +501,11 @@ mod tests {
             "a.lua",
             "lua/m/sub/c.lua",
             "lua/m/a.lua",
-        ];
-        for name in &names {
-            workspace.write_file(name);
-        }
+        ]
+        .iter()
+        .map(|name| workspace.write_file(name))
+        .collect();
+        expected.sort();
 
         let files = collect_workspace_files(
             &[WorkspaceFolder::new(workspace.root.clone(), false)],
@@ -519,8 +518,6 @@ mod tests {
             .into_iter()
             .map(|file| PathBuf::from(file.path))
             .collect();
-        names.sort_by_key(|name| workspace.path(name));
-        let expected: Vec<PathBuf> = names.iter().map(|name| workspace.path(name)).collect();
         assert_eq!(loaded, expected);
     }
 

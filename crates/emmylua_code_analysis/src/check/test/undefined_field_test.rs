@@ -987,37 +987,13 @@ mod test {
         for spec_first in [false, true] {
             let mut ws = VirtualWorkspace::new();
             // One batch, as `emmylua_check` loads a workspace: file ids follow the batch's order.
-            let files = if spec_first {
-                vec![
-                    ("test/spec.lua", spec),
-                    ("m/util.lua", util),
-                    ("m/main.lua", main),
-                ]
+            ws.def_files(if spec_first {
+                vec![("test/spec.lua", spec), ("m/util.lua", util)]
             } else {
-                vec![
-                    ("m/util.lua", util),
-                    ("m/main.lua", main),
-                    ("test/spec.lua", spec),
-                ]
-            };
-            let ids = ws.def_files(files.clone());
-            let main_index = files
-                .iter()
-                .position(|(name, _)| *name == "m/main.lua")
-                .unwrap();
-            let main_id = ids[main_index];
-            ws.analysis
-                .diagnostic
-                .enable_only(DiagnosticCode::UndefinedField);
-            let diagnostics = ws
-                .analysis
-                .diagnose_file(main_id, tokio_util::sync::CancellationToken::new())
-                .unwrap_or_default();
+                vec![("m/util.lua", util), ("test/spec.lua", spec)]
+            });
             assert!(
-                diagnostics.iter().any(|d| d.code
-                    == Some(lsp_types::NumberOrString::String(
-                        DiagnosticCode::UndefinedField.get_name().to_string()
-                    ))),
+                !ws.has_no_diagnostic(DiagnosticCode::UndefinedField, main),
                 "spec_first={spec_first}: `r.code` on `r: Res` is not reported"
             );
         }
