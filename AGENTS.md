@@ -70,8 +70,22 @@ start at pinned issue #1. Commands: `gndx emmylua --help`, `gndx builds emmylua 
   std edit goes in both twins, and a narrowed red run reverts both
   (`--red-revert=C:…/std/F,…/std-zh_CN/F`; the lab warns when one is left out).
 - `lint` verdicts depend on the toolchain: keep `rustup update stable` level with upstream CI.
-- Keep a current upstream main build: `gndx builds emmylua upstream --fetch` whenever origin/main
-  moves. Its worktree `upstream-main` and target stay put.
+- Keep a current upstream main build: `gndx builds emmylua upstream --fetch --ci` whenever
+  origin/main moves. Its worktree `upstream-main` stays put.
+
+## Heavy work runs on GitHub
+
+Release builds, full test runs, lint and (next) corpus runs go to GitHub's runners, not this
+machine (Marek, 2026-12-04). Locally: targeted tests while fixing, `probe`, `reduce`, and the
+gate's light steps.
+
+- `gndx emmylua ci` is one round (build, test, lint) of a worktree's HEAD; `gndx builds emmylua
+  install --ci` and `upstream --ci` take CI's build. A CI lint counts as `lint`.
+- The fork's `main` only hosts CI: upstream's main plus one commit with `.github/workflows/lab.yml`,
+  a generic `workflow_dispatch` (repository, ref, steps, request). It knows nothing about its
+  callers, and no lab code lives in this repo. Upstream's own workflows stay disabled on the fork.
+- A commit on no fork branch is pushed to `ci/<commit8>` on `marek` without asking. Every other
+  fork branch, `marek-main-fixes` included, is pushed by Marek.
 
 ## Merging upstream
 
