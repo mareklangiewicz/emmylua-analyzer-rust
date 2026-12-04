@@ -81,8 +81,12 @@ gate's light steps.
 
 - `gndx emmylua ci` is one round (build, test, lint) of a worktree's HEAD; `gndx builds emmylua
   install --ci` and `upstream --ci` take CI's build. A CI lint counts as `lint`.
-- The fork's `main` only hosts CI: upstream's main plus one commit with `.github/workflows/lab.yml`,
-  a generic `workflow_dispatch` (repository, ref, steps, request). It knows nothing about its
+- `gndx emmylua corpus run LABEL BINARY --ci` runs the corpus on runners with a CI build of
+  BINARY's commit (0.25.1's tag too), the trees at the frozen list's commits (`corpus pin`, applied
+  only on purpose), each with the lab's cap. CI runs compare with each other; against a local run,
+  snacks.nvim differs (243 gitignored test-dep files exist only here; `corpus pin` names it).
+- The fork's `main` only hosts CI: upstream's main plus the `.github/workflows/lab.yml` and
+  `corpus.yml` commits (worktree `ci-host`), generic `workflow_dispatch` workflows. It knows nothing about its
   callers, and no lab code lives in this repo. Upstream's own workflows stay disabled on the fork.
 - A commit on no fork branch is pushed to `ci/<commit8>` on `marek` without asking. Every other
   fork branch, `marek-main-fixes` included, is pushed by Marek.
