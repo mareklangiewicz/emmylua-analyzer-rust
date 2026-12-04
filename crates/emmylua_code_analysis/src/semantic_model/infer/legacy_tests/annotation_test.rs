@@ -435,10 +435,8 @@ mod test {
         assert!(!ws.has_no_diagnostic(DiagnosticCode::ParamTypeMismatch, source,));
     }
 
-    /// Fork: upstream 6cfdb2a7 widened the named-param bypass for table literals to unions,
-    /// so `table.remove`'s `table<integer, V> | V[]` accepted a literal without binding `V`
-    /// and every call returned `unknown?` (0.25.1: the element type). A union holding `V[]`
-    /// now reads the literal as an array, as a bare `V[]` param does: `{}` binds `any`.
+    /// Fork: a union param holding `V[]` reads a table literal as an array, as a bare `V[]`
+    /// param does, so `V` binds to its element type and `{}` binds `any`.
     #[test]
     fn test_table_literal_binds_the_element_through_a_union_array_param() {
         let mut ws = VirtualWorkspace::new_with_init_std_lib();
