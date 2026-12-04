@@ -277,6 +277,12 @@ mod test {
             DiagnosticCode::NeedCheckNil,
             "---@class Win\n---@field depth? number\n\n---@class Box: Win\n---@field box string\n\n---@param box Win|Box\n---@param parent? Win\nlocal function update(box, parent)\n  box.depth = (parent and (parent.depth or 0) + 1) or 0\n  if box.box then\n    ---@cast box Box\n    local z = 50 + box.depth\n    box.depth = z\n  end\nend\nreturn update\n"
         ));
+        // Two optional fields that share only their `nil` do not narrow to `nil`: the cast's field
+        // is read, and its guard leaves the function (conform.nvim init.lua:777).
+        assert!(ws.has_no_diagnostic(
+            DiagnosticCode::CallNonCallable,
+            "---@class (exact) JobCfg\n---@field condition? fun(self: JobCfg, ctx: table): boolean\n---@class (exact) LuaCfg\n---@field condition? fun(self: LuaCfg, ctx: table): boolean\n---@alias Cfg JobCfg|LuaCfg\n\nlocal M = {}\n---@return nil|Cfg\nM.get = function(name)\n  local config = M.get(name)\n  if config.format then\n    ---@cast config LuaCfg\n    if config.condition and not config:condition({}) then\n      return nil\n    end\n  end\nend\nreturn M\n"
+        ));
     }
 
     /// A write on a branch that returned does not reach a read after the branch: `ctx.current`

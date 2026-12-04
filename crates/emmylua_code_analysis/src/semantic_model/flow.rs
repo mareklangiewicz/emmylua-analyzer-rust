@@ -3748,9 +3748,15 @@ fn trace_member_uncached(
                     let ty = match (before, cast) {
                         (Some(before), Some(cast)) => {
                             let narrowed = narrow_intersect_types(before.clone(), cast.clone());
-                            if !narrowed.is_never() && !matches!(narrowed, LuaType::Unknown) {
+                            // Sharing only `nil` (two optional functions) is no narrowing.
+                            let empty = narrowed.is_never()
+                                || matches!(narrowed, LuaType::Unknown)
+                                || (narrowed.is_nil() && !cast.is_nil());
+                            if !empty {
                                 narrowed
-                            } else if model.type_check(&before, &cast) {
+                            } else if model.type_check(&before, &cast)
+                                && !model.type_check(&cast, &before)
+                            {
                                 // `number` written, `depth?: number` cast: the write is still there.
                                 before
                             } else {
