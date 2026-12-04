@@ -133,6 +133,8 @@ jobs:
             git init -q "$dir"
             git -C "$dir" fetch -q --depth 1 "$url" "$commit"
             git -C "$dir" checkout -q FETCH_HEAD
+            # Submodules are part of the tree a user installs (lazy.nvim inits them); the commit pins them.
+            git -C "$dir" submodule update -q --init --recursive --depth 1
             git -C "$dir" rev-parse HEAD > "out/$name.head"
             root="$dir${sub:+/$sub}"
             printf '%s' "$root" > "out/$name.root"
