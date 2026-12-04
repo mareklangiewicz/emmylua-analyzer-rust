@@ -698,6 +698,14 @@ fn match_call_candidate_impl(
                     // Array param: structurally unify table literals by element type
                     // (`map({1,2,3}, ...)`).
                     table_literal_as_array(model, &arg.ty).unwrap_or_else(|| arg.ty.clone())
+                } else if let LuaType::Union(union) = &param_ty
+                    && union.iter().any(|member| matches!(member, LuaType::Array(_)))
+                    && let Some(array) = table_literal_as_array(model, &arg.ty)
+                {
+                    // Fork: a union holding `V[]` (`table.remove`'s `table<integer, V> | V[]`)
+                    // reads a table literal as an array too. As an `Object` it took the
+                    // named-param bypass below, which binds nothing (`V?` -> `unknown?`).
+                    array
                 } else if let LuaType::Generic(map) = &param_ty
                     && map.get_base_type_id().get_name() == "table"
                     && map.get_params().len() == 2
@@ -735,8 +743,17 @@ fn match_call_candidate_impl(
         if !call_bind_ok {
             return None;
         }
-        // `{}` says nothing about the element: it binds a `V[]` element generic to `any`.
-        if let (Some(arg), LuaType::Array(array)) = (arg, &param_ty)
+        // `{}` says nothing about the element: it binds a `V[]` element generic to `any`,
+        // whether `V[]` is the param or a member of a union param.
+        let array_param = match &param_ty {
+            LuaType::Array(array) => Some(array),
+            LuaType::Union(union) => union.iter().find_map(|member| match member {
+                LuaType::Array(array) => Some(array),
+                _ => None,
+            }),
+            _ => None,
+        };
+        if let (Some(arg), Some(array)) = (arg, array_param)
             && let LuaType::TplRef(tpl) = array.get_base()
             && !bindings.contains_key(&tpl.get_tpl_id())
             && is_empty_table_literal(model, &arg.ty)
