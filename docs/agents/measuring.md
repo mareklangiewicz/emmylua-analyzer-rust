@@ -48,7 +48,9 @@ read the section for the path you are on.
   B. A hand-written fixture comes second: two written from reading blink.cmp and which-key showed
   upstream agreeing with the fork, and the reductions found the cause in another file (#72, #111).
   Keep `--message` on: without it, the which-key reduction cut the `local` and kept the hit through
-  an undefined global, which is another mechanism.
+  an undefined global, which is another mechanism. `--unless-bin` is the base of the corpus diff
+  that added the line (for a merge, the pre-merge fork build), not upstream: reducing against
+  upstream keeps the older fork behaviour too (#114: trouble and nui, against 2d2374fa).
 - A cause stays a hypothesis until its control goes green: the bug's own cell minus the suspected
   feature, nothing else changed. A control that varies another feature says nothing about the cause
   (#78 blamed the receiver of `M:f()`; its controls `M:g()` and `M.f()` changed the params and the
