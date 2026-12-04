@@ -22,6 +22,20 @@ start at pinned issue #1. Commands: `gndx emmylua --help`, `gndx builds emmylua 
 - **Upstream is Marek's call.** Prepare locally; upstream PRs open as drafts. Mention upstream in
   this tracker as plain text ("upstream #1364").
 
+## The gated path (the only one; #1 links here)
+
+1. Narrow loop, locally: a red test first, then `gndx emmylua test --filter=…`; `probe`, `reduce`.
+2. Commit (`*.md` may stay uncommitted: CI builds commits, and only code must be committed).
+3. `gndx emmylua judge`: one CI round (build, test, lint), one CI corpus run of that build, and the diff
+   against #1's base set, tagged against upstream and 0.25.1. PASS = no added hit upstream lacks. A FAIL
+   lists the added lines: reduce each one, fix, back to 1.
+4. `gndx builds emmylua install --ci --with-gate`, then `gndx gate all` and `gndx nvim dev check emmylua`
+   on the Lua repos, then `gndx emmylua tracker state --write`. Agents run these without asking.
+5. Push `marek-main-fixes`: Marek's call.
+
+Commits that only touch `*.md` reuse the build of the commit under them, in `ci`, `install --ci` and
+`judge`. When a CI download fails after its retries, `corpus run … --ci --ci-run=ID` fetches the finished run.
+
 ## Measuring: the three-way table comes first
 
 - Before any verdict ("not an engine bug", "regression", "deliberate"), run the fixture on all
@@ -29,11 +43,9 @@ start at pinned issue #1. Commands: `gndx emmylua --help`, `gndx builds emmylua 
   On the corpus, the third leg is a same-day run tagged per line:
   `gndx emmylua corpus run v0251-<date> ~/.local/opt/emmylua-0.25.1/emmylua_check`, then
   `corpus diff A B --against v0251-<date>` (`agrees` = 0.25.1 reports B's count of that hit).
-- After any change to `emmylua_code_analysis`, diff the corpus. Green tests and gates say nothing
-  about what plugin trees report: a `resolve_member` change once passed everything and added 71
-  false hits on neotest. Judge an engine experiment before the gated install:
-  `gndx emmylua build .` (uncommitted changes included) → `corpus run LABEL <its emmylua_check>` →
-  `corpus diff BASE LABEL`. Install only what the diff keeps.
+- After any change to `emmylua_code_analysis`, diff the corpus (`judge` does). Green tests and gates
+  say nothing about what plugin trees report: a `resolve_member` change once passed everything and
+  added 71 false hits on neotest. Install only what the diff keeps.
 - A fixture is evidence for its own shape only. NOT RED on a build (`test --red-revert`, `probe`)
   says that shape passes there, not that the class is absent: the corpus diff decides. For #41,
   `--red-revert` was NOT RED on the fork while the fork corpus held all 146 false hits.
@@ -51,12 +63,9 @@ start at pinned issue #1. Commands: `gndx emmylua --help`, `gndx builds emmylua 
 
 ## Building and testing
 
-- Every change takes the gated path: `gndx emmylua test` → commit → `lint` →
-  `gndx builds emmylua install --with-gate` → `gndx gate all` + `gndx nvim dev check emmylua`.
-  `lint` and `install` judge the clean committed HEAD (a dirty tree gets no ledger verdict), and
-  `--with-gate` runs `gndx emmylua gate` on exactly the built binaries, installing only on a pass.
-  A gate failure means amending or a fix-up commit, then lint and install again.
-  What is installed: `gndx builds emmylua status`.
+- `install --with-gate` runs `gndx emmylua gate` on exactly the built binaries and installs only on
+  a pass; a failure means a fix-up commit and the path again from step 3. What is installed:
+  `gndx builds emmylua status`.
 - **One target dir per worktree.** A shared `CARGO_TARGET_DIR` silently runs the previous
   worktree's test binary. A passing `gndx emmylua test` prints no test names: confirm with
   `<target>/debug/build/emmylua_code_analysis/*/out/emmylua_code_analysis-* --list | grep NAME`.
@@ -75,12 +84,12 @@ start at pinned issue #1. Commands: `gndx emmylua --help`, `gndx builds emmylua 
 
 ## Heavy work runs on GitHub
 
-Release builds, full test runs, lint and (next) corpus runs go to GitHub's runners, not this
-machine (Marek, 2026-12-04). Locally: targeted tests while fixing, `probe`, `reduce`, and the
-gate's light steps.
+Release builds, full test runs, lint and corpus runs go to GitHub's runners, not this machine
+(Marek, 2026-12-04). Locally: targeted tests while fixing, `probe`, `reduce`, and the gate's light
+steps. `judge` chains the pieces; each also runs alone:
 
-- `gndx emmylua ci` is one round (build, test, lint) of a worktree's HEAD; `gndx builds emmylua
-  install --ci` and `upstream --ci` take CI's build. A CI lint counts as `lint`.
+- `gndx emmylua ci` is one round (build, test, lint); `gndx builds emmylua install --ci` and
+  `upstream --ci` take CI's build. A CI lint counts as `lint`.
 - `gndx emmylua corpus run LABEL BINARY --ci` runs the corpus on runners with a CI build of
   BINARY's commit (0.25.1's tag too), the trees at the frozen list's commits (`corpus pin`, applied
   only on purpose), each with the lab's cap. CI runs compare with each other; against a local run,
