@@ -1,0 +1,142 @@
+# Fork-only (mareklangiewicz/emmylua-analyzer-rust): build, test and lint any commit on GitHub's runners
+# instead of a developer's machine. It knows nothing about its callers: a caller dispatches it with a
+# repository and a ref, finds its run by the `request` it passed (echoed in the run name), and
+# downloads what it needs:
+#
+#   artifact `emmylua-<commit>`: emmylua_check, emmylua_ls (release, x86_64 Linux),
+#     build-info.json (repository, ref, commit, rustc, run) and SHA256SUMS
+#   artifact `lint-<commit>`: lint.json (commit, pass, the fmt and clippy verdicts, clippy's version)
+#   the `test` job's conclusion: the whole workspace's `cargo test`
+#
+# The checks are upstream's own (`test.yml`): `cargo fmt --all --check`, clippy with `-D warnings`,
+# `cargo test --workspace --all-features`.
+#
+#   gh workflow run lab.yml --repo mareklangiewicz/emmylua-analyzer-rust \
+#     -f repository=EmmyLuaLs/emmylua-analyzer-rust -f ref=<sha> -f steps=build -f request=<id>
+
+name: Lab
+run-name: "lab ${{ inputs.repository }}@${{ inputs.ref }} [${{ inputs.steps }}] ${{ inputs.request }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: "The repository to check out (owner/name)"
+        default: mareklangiewicz/emmylua-analyzer-rust
+        required: true
+      ref:
+        description: "The commit, branch or tag to build"
+        required: true
+      steps:
+        description: "Comma-separated: build, test, lint"
+        default: build,test,lint
+        required: true
+      request:
+        description: "Any id of the caller's, echoed in the run name so it can find this run"
+        default: ""
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  build:
+    if: contains(format(',{0},', inputs.steps), ',build,')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repository }}
+          ref: ${{ inputs.ref }}
+      - id: rev
+        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release
+      - run: cargo build --release -p emmylua_check -p emmylua_ls
+      - name: Collect
+        env:
+          REPOSITORY: ${{ inputs.repository }}
+          REF: ${{ inputs.ref }}
+          COMMIT: ${{ steps.rev.outputs.commit }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          mkdir out
+          cp target/release/emmylua_check target/release/emmylua_ls out/
+          (cd out && sha256sum emmylua_check emmylua_ls > SHA256SUMS)
+          jq -n --arg repository "$REPOSITORY" --arg ref "$REF" --arg commit "$COMMIT" \
+            --arg rustc "$(rustc --version)" --arg run "$RUN" \
+            '{repository: $repository, ref: $ref, commit: $commit, rustc: $rustc, run: $run}' \
+            > out/build-info.json
+          cat out/build-info.json out/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: emmylua-${{ steps.rev.outputs.commit }}
+          path: out/
+          retention-days: 14
+          if-no-files-found: error
+
+  test:
+    if: contains(format(',{0},', inputs.steps), ',test,')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repository }}
+          ref: ${{ inputs.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test
+      - run: cargo test --workspace --all-features
+
+  lint:
+    if: contains(format(',{0},', inputs.steps), ',lint,')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repository }}
+          ref: ${{ inputs.ref }}
+      - id: rev
+        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: lint
+      - id: fmt
+        continue-on-error: true
+        run: cargo fmt --all --check
+      - id: clippy
+        continue-on-error: true
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: Verdict
+        env:
+          COMMIT: ${{ steps.rev.outputs.commit }}
+          FMT: ${{ steps.fmt.outcome }}
+          CLIPPY: ${{ steps.clippy.outcome }}
+        run: |
+          mkdir out
+          jq -n --arg commit "$COMMIT" --arg fmt "$FMT" --arg clippy "$CLIPPY" \
+            --arg toolchain "$(cargo clippy --version)" \
+            '{commit: $commit, fmt: $fmt, clippy: $clippy, pass: ($fmt == "success" and $clippy == "success"),
+              toolchain: $toolchain}' > out/lint.json
+          cat out/lint.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lint-${{ steps.rev.outputs.commit }}
+          path: out/
+          retention-days: 14
+      - name: Fail on a failed check
+        if: steps.fmt.outcome != 'success' || steps.clippy.outcome != 'success'
+        run: exit 1
