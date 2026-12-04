@@ -1,0 +1,154 @@
+# Fork-only (mareklangiewicz/emmylua-analyzer-rust): run one emmylua_check over a list of Lua trees, each
+# pinned to a commit, on GitHub's runners. Like lab.yml it knows nothing about its callers: a caller
+# passes the binary, the trees and the limits, finds its run by `request` (last in the run name), and
+# downloads the artifacts `corpus-<chunk>`. For each tree NAME they hold:
+#
+#   NAME.json  the checker's report (`-f json`), when it wrote one
+#   NAME.raw   systemd-run's whole output: the checker's stdout and stderr, then the `--wait` block
+#              (result, exit status, CPU time, memory peak) a caller parses as for a local unit
+#   NAME.head  the tree's checked-out commit
+#   NAME.root  the directory checked: report paths start with it, so a caller can map them onto its own copy
+#
+# and `version.txt` (`emmylua_check --version`). Trees run one at a time in each chunk, each in its own
+# transient systemd unit with the given properties (a memory cap), under `timeout`.
+#
+# trees: a JSON array of {"name": …, "url": …, "commit": …, "path": …}, `path` (optional) the subdirectory
+# of the checkout to check (`runtime` of neovim). binary: `run:<run id>:<artifact>` (an artifact of a run in
+# this repository holding `emmylua_check`) or an https URL (a file, or a .tar.gz holding it); its sha256
+# must be `binary_sha256`.
+
+name: Corpus
+run-name: "corpus ${{ inputs.binary_sha256 }} ${{ inputs.request }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      binary:
+        description: "run:<run id>:<artifact>, or an https URL"
+        required: true
+      binary_sha256:
+        description: "The emmylua_check's sha256"
+        required: true
+      trees:
+        description: 'JSON array of {"name", "url", "commit", "path"?}'
+        required: true
+      config:
+        description: "The checker's config (JSON text)"
+        default: "{}"
+        required: true
+      timeout_s:
+        description: "Seconds before `timeout` stops one tree's run"
+        default: "120"
+        required: true
+      unit_properties:
+        description: "Space-separated systemd properties for each tree's unit"
+        default: "MemoryMax=3221225472 MemorySwapMax=0"
+        required: true
+      chunks:
+        description: "How many runners share the trees"
+        default: "4"
+        required: true
+      request:
+        description: "Any id of the caller's, echoed in the run name so it can find this run"
+        default: ""
+        required: false
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      chunks: ${{ steps.plan.outputs.chunks }}
+    steps:
+      - id: plan
+        env:
+          CHUNKS: ${{ inputs.chunks }}
+          TREES: ${{ inputs.trees }}
+        run: |
+          echo "$TREES" | jq -e 'type == "array" and length > 0 and all(.name and .url and .commit)' > /dev/null
+          echo "chunks=$(jq -cn --argjson n "$CHUNKS" '[range($n)]')" >> "$GITHUB_OUTPUT"
+
+  check:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        chunk: ${{ fromJSON(needs.plan.outputs.chunks) }}
+    steps:
+      - name: Binary from a run
+        if: startsWith(inputs.binary, 'run:')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BINARY: ${{ inputs.binary }}
+        run: |
+          IFS=: read -r _ run artifact <<< "$BINARY"
+          gh run download "$run" --repo "$GITHUB_REPOSITORY" -n "$artifact" -D bin
+      - name: Binary from a URL
+        if: startsWith(inputs.binary, 'https://')
+        env:
+          BINARY: ${{ inputs.binary }}
+        run: |
+          mkdir bin
+          curl -fsSL --retry 5 -o bin/download "$BINARY"
+          if tar -tzf bin/download > /dev/null 2>&1; then
+            tar -xzf bin/download -C bin && rm bin/download
+            find bin -name emmylua_check -type f -exec mv {} bin/emmylua_check.found \;
+            mv bin/emmylua_check.found bin/emmylua_check
+          else
+            mv bin/download bin/emmylua_check
+          fi
+      - name: Check the binary
+        env:
+          SHA: ${{ inputs.binary_sha256 }}
+        run: |
+          echo "$SHA  bin/emmylua_check" | sha256sum -c -
+          chmod +x bin/emmylua_check
+          mkdir out
+          bin/emmylua_check --version | tee out/version.txt
+      - name: Check the trees
+        env:
+          TREES: ${{ inputs.trees }}
+          CONFIG: ${{ inputs.config }}
+          TIMEOUT_S: ${{ inputs.timeout_s }}
+          PROPS: ${{ inputs.unit_properties }}
+          CHUNKS: ${{ inputs.chunks }}
+          CHUNK: ${{ matrix.chunk }}
+        run: |
+          printf '%s' "$CONFIG" > config.json
+          props=()
+          for p in $PROPS; do props+=(-p "$p"); done
+          echo "$TREES" | jq -c --argjson n "$CHUNKS" --argjson k "$CHUNK" \
+            'to_entries[] | select(.key % $n == $k) | .value' |
+          while read -r tree; do
+            name=$(jq -r .name <<< "$tree")
+            url=$(jq -r .url <<< "$tree")
+            commit=$(jq -r .commit <<< "$tree")
+            sub=$(jq -r '.path // ""' <<< "$tree")
+            dir="$PWD/trees/$name"
+            git init -q "$dir"
+            git -C "$dir" fetch -q --depth 1 "$url" "$commit"
+            git -C "$dir" checkout -q FETCH_HEAD
+            git -C "$dir" rev-parse HEAD > "out/$name.head"
+            root="$dir${sub:+/$sub}"
+            printf '%s' "$root" > "out/$name.root"
+            echo "::group::$name"
+            sudo systemd-run --wait --collect --pipe --uid="$(id -u)" --gid="$(id -g)" \
+              --unit="corpus-$CHUNK-$RANDOM" --working-directory="$PWD" "${props[@]}" -- \
+              /usr/bin/timeout "$TIMEOUT_S" "$PWD/bin/emmylua_check" "$root" \
+              -c "$PWD/config.json" -f json --output "$PWD/out/$name.json" \
+              < /dev/null > "out/$name.raw" 2>&1 || true
+            tail -n 8 "out/$name.raw"
+            echo "::endgroup::"
+            rm -rf "$dir"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: corpus-${{ matrix.chunk }}
+          path: out/
+          retention-days: 14
+          if-no-files-found: error
