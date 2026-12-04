@@ -2320,6 +2320,7 @@ fn apply_expr_casts_to_node(
                             CastOp::Replace(target) => target,
                             CastOp::Add(target) => merge_types(ty, target),
                             CastOp::Remove(target) => remove_type(ty, &target),
+                            CastOp::Narrow(target) => narrow_to(model, ty, target),
                         };
                     }
                 }
@@ -2697,6 +2698,8 @@ enum CastOp {
     Add(LuaType),
     Remove(LuaType),
     Replace(LuaType),
+    /// A cast of the read's owner: narrow the value to the cast type's field (`narrow_to`).
+    Narrow(LuaType),
 }
 
 /// Guards and cast operations collected along the backtracking path.
@@ -2867,7 +2870,7 @@ fn finish_decl_frames(
                             break;
                         }
                         match op {
-                            CastOp::Replace(_) => *ty = LuaType::Unknown,
+                            CastOp::Replace(_) | CastOp::Narrow(_) => *ty = LuaType::Unknown,
                             CastOp::Remove(removed) => *ty = remove_type(ty.clone(), removed),
                             CastOp::Add(_) => {}
                         }
@@ -3727,50 +3730,13 @@ fn trace_member_uncached(
                 }
             }
             FlowNodeKind::TagCast(cast_ptr) => {
-                if let Some((owner, keys)) = owner_cast_path(model, access, cast_ptr)
-                    && let Some(FlowAntecedent::Single(before)) = &node.antecedent
-                {
-                    // The cast narrows what the owner holds; the object stays, so what the walk
-                    // knows about the member before it still holds, narrowed by the cast's field.
-                    let before = trace_member(
-                        model,
-                        member,
-                        access,
-                        tree,
-                        *before,
-                        visited,
-                        &mut PathState {
-                            ignore_guards: path.ignore_guards,
-                            ..PathState::default()
-                        },
-                    )?;
-                    let cast = replaced_owner_member_type(model, &owner, &keys, current);
-                    let ty = match (before, cast) {
-                        (Some(before), Some(cast)) => {
-                            let narrowed = narrow_intersect_types(before.clone(), cast.clone());
-                            // Sharing only `nil` (two optional functions) is no narrowing.
-                            let empty = narrowed.is_never()
-                                || matches!(narrowed, LuaType::Unknown)
-                                || (narrowed.is_nil() && !cast.is_nil());
-                            if !empty {
-                                narrowed
-                            } else if model.type_check(&before, &cast)
-                                && !model.type_check(&cast, &before)
-                            {
-                                // `number` written, `depth?: number` cast: the write is still there.
-                                before
-                            } else {
-                                cast
-                            }
-                        }
-                        (before, cast) => match before.or(cast) {
-                            Some(ty) => ty,
-                            None => return Ok(None),
-                        },
-                    };
-                    return Ok(Some(finalize(model, ty, path)));
+                // A cast of the read's owner narrows what the walk finds before it by the cast
+                // type's field (#114); it does not replace the object, so earlier writes stay.
+                if let Some(field) = owner_cast_field(model, access, cast_ptr, current) {
+                    path.push_cast(CastOp::Narrow(field));
+                } else {
+                    collect_member_cast(model, member, access, cast_ptr, path);
                 }
-                collect_member_cast(model, member, access, cast_ptr, path);
             }
             FlowNodeKind::TrueCondition(cond_ptr) => {
                 if !path.ignore_guards
@@ -3885,6 +3851,7 @@ fn finalize(model: &SemanticModel, mut base: LuaType, path: &PathState) -> LuaTy
             CastOp::Add(ty) => base = merge_types(base, ty.clone()),
             CastOp::Remove(ty) => base = remove_type(base, ty),
             CastOp::Replace(ty) => base = ty.clone(),
+            CastOp::Narrow(ty) => base = narrow_to(model, base, ty.clone()),
         }
     }
     for narrowing in path.narrowings[..later].iter().rev() {
@@ -4051,20 +4018,18 @@ fn narrowed_member_id(
         .find_map(|info| info.id)
 }
 
-/// `---@cast t T` where the read is `t.x`: the read's owner and keys (`t`, `[x]`).
-fn owner_cast_path(
+/// `---@cast t T` where the read is `t.x`: `x` of `t` right after the cast (`None` for a cast of
+/// anything else, or a field that does not resolve).
+fn owner_cast_field(
     model: &SemanticModel,
     access: Option<&LuaIndexExpr>,
     cast_ptr: &emmylua_parser::LuaAstPtr<emmylua_parser::LuaDocTagCast>,
-) -> Option<(SemanticId, Vec<LuaMemberKey>)> {
-    let access = access?;
+    at: FlowId,
+) -> Option<LuaType> {
+    let (owner, keys) = index_access_path(model, &LuaExpr::IndexExpr(access?.clone()))?;
     let cast = cast_ptr.to_node(&model.chunk()?)?;
-    let LuaExpr::NameExpr(name) = cast.get_key_expr()? else {
-        return None;
-    };
-    let cast_decl = model.resolve_name(name.get_position())?;
-    let (owner, keys) = index_access_path(model, &LuaExpr::IndexExpr(access.clone()))?;
-    (owner == cast_decl).then_some((owner, keys))
+    cast_targets_decl(model, &owner, &cast).then_some(())?;
+    replaced_owner_member_type(model, &owner, &keys, at)
 }
 
 /// `---@cast t.x +T`: after matching a member, add T to the path type. The cast's path
@@ -7448,8 +7413,26 @@ fn types_may_overlap(left: LuaType, right: LuaType) -> bool {
     {
         return true;
     }
-    let inter = narrow_intersect_types(left, right);
-    !inter.is_never() && !matches!(inter, LuaType::Unknown)
+    !intersection_is_empty(&narrow_intersect_types(left, right))
+}
+
+/// `narrow_intersect_types`'s answer for "nothing in common".
+fn intersection_is_empty(inter: &LuaType) -> bool {
+    inter.is_never() || matches!(inter, LuaType::Unknown)
+}
+
+/// `value` narrowed to `target` (an owner cast's field, #114): their intersection, where sharing
+/// only `nil` is none (two optional functions); else `value` when it is strictly narrower
+/// (`number` written, `depth?: number` cast); else `target`.
+fn narrow_to(model: &SemanticModel, value: LuaType, target: LuaType) -> LuaType {
+    let inter = narrow_intersect_types(value.clone(), target.clone());
+    if !intersection_is_empty(&inter) && !(inter.is_nil() && !target.is_nil()) {
+        inter
+    } else if model.type_check(&value, &target) && !model.type_check(&target, &value) {
+        value
+    } else {
+        target
+    }
 }
 
 /// Intersection with primitive subtyping (`integer <: number`, literals <: base types).
