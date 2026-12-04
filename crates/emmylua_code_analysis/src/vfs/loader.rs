@@ -66,7 +66,10 @@ pub fn load_workspace_files(
         }
     };
 
+    // By name, not readdir order: file ids follow this order, and a same-key member is read
+    // first-match in file-id order, so an unsorted walk differs between filesystems.
     for entry in WalkDir::new(root)
+        .sort_by_file_name()
         .follow_links(true)
         .into_iter()
         .filter_entry(|e| !exclude_dir.iter().any(|dir| e.path().starts_with(dir)))
