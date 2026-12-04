@@ -261,7 +261,7 @@ fn flow_distinct_correlated_guards_keep_the_memo() {
     // `if`. In a debug build that is ~8.1 KB a level here against upstream's ~7.2 KB (the
     // fork's `trace_decl_uncached` frame is bigger), so upstream fits the 2 MB default test
     // stack at ~90% and the fork does not. What this test pins is the memo, not the depth:
-    // run it on an 8 MB thread, as `semantic_db/tests.rs` does for deep syntax trees.
+    // run it on an 8 MB thread, as `semantic_db/tests/query_tests.rs` does for deep syntax trees.
     std::thread::Builder::new()
         .stack_size(8 * 1024 * 1024)
         .spawn(|| {

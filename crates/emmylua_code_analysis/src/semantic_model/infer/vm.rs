@@ -1191,7 +1191,7 @@ impl<'a> InferVm<'a> {
             && let Some(decl) = facts.decl_by_id(&SemanticId::Decl(decl_key.clone()))
             && matches!(decl.kind, DeclKind::Global)
         {
-            let name_owner = SemanticId::Name(decl.name.clone().into());
+            let name_owner = SemanticId::Name(decl.name.clone());
             if !owners.contains(&name_owner) {
                 owners.push(name_owner);
             }
@@ -5187,7 +5187,7 @@ fn is_enum_like_dynamic_key(model: &SemanticModel, ty: &LuaType) -> bool {
 }
 
 /// Unary operation (including operator overloads unm/len).
-fn unary_type(
+pub(crate) fn unary_type(
     model: &SemanticModel,
     op: emmylua_parser::UnaryOperator,
     operand: &LuaType,

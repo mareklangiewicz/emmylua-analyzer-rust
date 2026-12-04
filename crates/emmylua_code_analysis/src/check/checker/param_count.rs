@@ -16,9 +16,10 @@ use crate::semantic_model::SemanticModel;
 use crate::semantic_model::infer::call_alignment::CallAlignment;
 use crate::semantic_model::infer::unify::{self, TplBindings};
 use crate::semantic_model::infer::vm::InferVm;
+use crate::semantic_model::type_eval::with_expanded_alias;
 use crate::{
-    AsyncState, FileId, GenericTplId, LuaFunctionType, LuaGenericType, LuaMemberKey, LuaType,
-    SemanticId, TypeDef, VariadicType,
+    AsyncState, FileId, LuaFunctionType, LuaGenericType, LuaMemberKey, LuaType, SemanticId,
+    TypeDef, VariadicType,
 };
 use crate::{LuaTypeDeclId, TypeDefKind};
 
@@ -825,16 +826,10 @@ fn callable_functions_in(
                 return Vec::new();
             };
             if def.kind == TypeDefKind::Alias {
-                if let Some(target) = semantic_model.alias_target(&def) {
-                    let bindings: TplBindings = generic
-                        .get_params()
-                        .iter()
-                        .enumerate()
-                        .map(|(index, ty)| (GenericTplId::Type(index as u32), ty.clone()))
-                        .collect();
-                    let instantiated = unify::substitute(&target, &bindings);
-                    return callable_functions_in(semantic_model, &instantiated, aliases);
-                }
+                return with_expanded_alias(semantic_model, ty, |target| {
+                    callable_functions_in(semantic_model, target, aliases)
+                })
+                .unwrap_or_default();
             }
             // Non-alias generics (classes etc.): fall back to call overload / operator call candidates.
             let mut out = Vec::new();

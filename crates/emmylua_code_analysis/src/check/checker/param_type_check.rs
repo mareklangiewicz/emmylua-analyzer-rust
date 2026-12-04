@@ -4,6 +4,8 @@
 //! otherwise report type and field errors from the candidate with the fewest mismatches. Colon calls:
 //! strip one slot for the self parameter; plain functions treat the receiver as the first argument.
 
+use super::check_field;
+use super::param_count;
 use crate::semantic_model::type_check::{TypeCheckContext, integer_index_applies};
 use rowan::TextSize;
 use std::rc::Rc;
@@ -363,7 +365,7 @@ fn candidates_for_arg_count<'a>(
     colon_call: bool,
 ) -> Vec<&'a LuaFunctionType> {
     if candidates.len() > 1 {
-        let range = super::param_count::expanded_arg_range(semantic_model, args);
+        let range = param_count::expanded_arg_range(semantic_model, args);
         let matching = candidates
             .iter()
             .filter(|candidate| range.accepts(semantic_model, candidate, colon_call))
@@ -923,14 +925,22 @@ fn table_argument_mismatches(
     // A generic the arguments left unbound is still instantiated by this call: a literal fits
     // a constrained `T` when it fits the constraint (an unconstrained one is any-like).
     let expected = &unify::substitute(expected, constraints);
-    let mut mismatches = table_expr(arg).map_or_else(Vec::new, |table| {
-        super::check_field::table_literal_mismatches(model, expected, &table)
+    let constructor = table_expr(arg);
+    let mut mismatches = constructor.as_ref().map_or_else(Vec::new, |table| {
+        check_field::table_literal_mismatches(model, expected, table)
     });
-    if check_type_at(model, actual, expected, arg.get_range(), false).is_err() {
+    let detail =
+        constructor.is_none() && matches!(arg, LuaExpr::NameExpr(_) | LuaExpr::ParenExpr(_));
+    if let Err(failure) = check_type_at(model, actual, expected, arg.get_range(), detail) {
+        let message = mismatch_message(model, actual, expected, "");
+        let message = match failure.reason() {
+            Some(reason) => format!("{}\n  {reason}", message.trim_end()),
+            None => message,
+        };
         mismatches.push(Mismatch {
             code: DiagnosticCode::ParamTypeMismatch,
             range: arg.get_range(),
-            message: mismatch_message(model, actual, expected, ""),
+            message,
         });
     }
     Some(mismatches)

@@ -22,9 +22,8 @@ pub enum FlowEffect {
         key: LuaMemberKey,
         member: SemanticId,
         value_syntax: emmylua_parser::LuaSyntaxId,
-        /// The target's place in the statement's targets: past the last value it takes that
-        /// value's later results (`a.x, a.y = f()`).
-        target_index: usize,
+        /// Extra targets take successive slots from the last RHS expression.
+        result_slot: usize,
     },
     /// Condition guard: the true/false branch for cond.
     Guard {
