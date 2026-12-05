@@ -17,7 +17,7 @@ use crate::{LuaMemberKey, LuaType};
 
 use super::super::{member, type_eval};
 use super::{
-    IndexTarget, MemberTrace, SemanticModel, assignment_antecedent_reachable,
+    IndexTarget, MemberTrace, SemanticModel, TargetKey, assignment_antecedent_reachable,
     assignment_target_index, branch_path_reachable, cache, field_rhs_flow_type, flow_assign_stat,
     is_unasserted_self_assignment, literal_type, member_assignment_value, narrow_index_condition,
     normalize_condition, unparenthesized,
@@ -149,7 +149,10 @@ impl<'db> LocalTableFlow<'db> {
     ) -> FieldPresence {
         // Fork: the fork's `narrow_index_condition` takes an `IndexTarget`; a literal field is one
         // of literal keys only.
-        let target = IndexTarget::of_path((self.decl.clone(), vec![field.clone()]));
+        let target = IndexTarget {
+            owner: self.decl.clone(),
+            keys: vec![TargetKey::Member(field.clone())],
+        };
         let mut result = None;
         let mut visited = 0;
         let mut local_guard_writes = HashMap::new();

@@ -36,8 +36,8 @@ use crate::semantic_model::member::{
 };
 use crate::semantic_model::type_eval::{
     eval_conditionals, expand_alias_generic, expand_alias_head, instantiate_for_receiver,
-    sanitize_unresolved_generics, sanitize_unresolved_generics_with_model, settle_sub_calls,
-    substitute_named_refs,
+    member_key_from_literal, sanitize_unresolved_generics, sanitize_unresolved_generics_with_model,
+    settle_sub_calls, substitute_named_refs,
 };
 use crate::{
     AsyncState, FileId, GenericTpl, GenericTplId, InFiled, LuaAliasCallKind, LuaArrayType,
@@ -815,66 +815,44 @@ impl<'a> InferVm<'a> {
     /// A union of literal keys (`t[k]` with `k: 'a'|'b'`): the union of each named member's type.
     fn index_member_union_key(&mut self, owner: Value, union: &LuaUnionType) -> Value {
         let mut types = Vec::new();
-        let mut any_string = false;
         let mut any_numeric = false;
         for component in union.iter() {
+            if let Some(key) = member_key_from_literal(component) {
+                any_numeric |= matches!(key, LuaMemberKey::Integer(_));
+                push_known(&mut types, self.index_member(owner.clone(), &key).ty);
+                continue;
+            }
             match component {
-                LuaType::StringConst(s) | LuaType::DocStringConst(s) => {
-                    any_string = true;
-                    let value = self
-                        .index_member(owner.clone(), &LuaMemberKey::Name(SmolStr::new(s.as_str())));
-                    if !matches!(value.ty, LuaType::Unknown) {
-                        if !types.contains(&value.ty) {
-                            types.push(value.ty);
-                        }
-                    }
-                }
-                LuaType::IntegerConst(i) | LuaType::DocIntegerConst(i) => {
-                    any_numeric = true;
-                    let value = self.index_member(owner.clone(), &LuaMemberKey::Integer(*i));
-                    if !matches!(value.ty, LuaType::Unknown) && !types.contains(&value.ty) {
-                        types.push(value.ty);
-                    }
-                }
-                LuaType::Number | LuaType::Integer | LuaType::FloatConst(_) => {
-                    any_numeric = true;
-                }
+                LuaType::Number | LuaType::Integer | LuaType::FloatConst(_) => any_numeric = true,
                 LuaType::Nil => {}
                 _ => return Value::plain(LuaType::Unknown),
             }
         }
-        if let LuaType::Array(array) = &owner.ty {
-            if any_numeric
-                && !types
-                    .iter()
-                    .any(|ty| matches!(ty, LuaType::Nil) || ty == array.get_base())
-            {
-                types.push(self.model.array_index_element(array.get_base().clone()));
-            }
+        if any_numeric
+            && let LuaType::Array(array) = &owner.ty
+            && !types
+                .iter()
+                .any(|ty| matches!(ty, LuaType::Nil) || ty == array.get_base())
+        {
+            types.push(self.model.array_index_element(array.get_base().clone()));
         }
-        if any_string && !types.is_empty() {
-            return Value::plain(LuaType::from_vec(types));
+        if types.is_empty() {
+            Value::plain(LuaType::Unknown)
+        } else {
+            Value::plain(LuaType::from_vec(types))
         }
-        if any_numeric && !types.is_empty() {
-            return Value::plain(LuaType::from_vec(types));
-        }
-        Value::plain(LuaType::Unknown)
     }
 
     fn index_member_dynamic(&mut self, owner: Value, key: Value) -> Value {
         // Literal keys and unions of them take the named-member path.
-        match &key.ty {
-            LuaType::StringConst(s) | LuaType::DocStringConst(s) => {
-                return self.index_member(owner, &LuaMemberKey::Name(SmolStr::new(s.as_str())));
+        if let Some(member_key) = member_key_from_literal(&key.ty) {
+            if let (LuaMemberKey::Integer(_), LuaType::Array(array)) = (&member_key, &owner.ty) {
+                return Value::plain(self.model.array_index_element(array.get_base().clone()));
             }
-            LuaType::IntegerConst(i) | LuaType::DocIntegerConst(i) => {
-                if let LuaType::Array(array) = &owner.ty {
-                    return Value::plain(self.model.array_index_element(array.get_base().clone()));
-                }
-                return self.index_member(owner, &LuaMemberKey::Integer(*i));
-            }
-            LuaType::Union(union) => return self.index_member_union_key(owner, union),
-            _ => {}
+            return self.index_member(owner, &member_key);
+        }
+        if let LuaType::Union(union) = &key.ty {
+            return self.index_member_union_key(owner, union);
         }
         // Any other key (`t[k]` with `k: string`) reads the matching index signature first.
         if !matches!(&owner.ty, LuaType::TableConst(_) | LuaType::Array(_))
@@ -898,10 +876,7 @@ impl<'a> InferVm<'a> {
                     let mut types = Vec::new();
                     for member in self.model.members_of_owner(&enum_owner).iter() {
                         let member_key = LuaMemberKey::Name(member.name.clone());
-                        let value = self.index_member(owner.clone(), &member_key);
-                        if !matches!(value.ty, LuaType::Unknown) && !types.contains(&value.ty) {
-                            types.push(value.ty);
-                        }
+                        push_known(&mut types, self.index_member(owner.clone(), &member_key).ty);
                     }
                     return if types.is_empty() {
                         Value::plain(LuaType::Unknown)
@@ -5379,4 +5354,11 @@ pub(crate) fn uninitialized_local_reads_nil(
                     .any(|def| def.owner_syntax == Some(owner))
             })
     })
+}
+
+/// Add a member read's type to `types` unless it is unknown or already there.
+fn push_known(types: &mut Vec<LuaType>, ty: LuaType) {
+    if !matches!(ty, LuaType::Unknown) && !types.contains(&ty) {
+        types.push(ty);
+    }
 }

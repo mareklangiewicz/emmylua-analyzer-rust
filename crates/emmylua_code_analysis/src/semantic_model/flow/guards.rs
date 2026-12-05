@@ -11,30 +11,31 @@ use crate::semantic_db::flow::{FlowAntecedent, FlowId, FlowNodeKind, FlowTree, L
 use super::{SemanticModel, flow_condition_expr, literal_type};
 
 /// What an assignment met on the way back from a read means for that path.
-pub(super) enum AssignStep<T> {
+pub(super) enum AssignStep<A> {
     /// The assignment leaves the read alone: keep walking.
     Continue,
-    /// The assignment writes the read's value, which settles the path like a guard and proves `T`.
-    Established(T),
+    /// The assignment writes the read's value, which settles the path like a guard and proves `A`.
+    Established(A),
 }
 
-/// What the incoming paths proved, each path once, in walk order: by a guard, or by an
-/// establishing assignment.
-pub(super) struct PathProofs<T> {
-    pub(super) guards: Vec<T>,
-    pub(super) assigned: Vec<T>,
+/// What the incoming paths proved, one proof per path: those ended by a guard, then those ended
+/// by an establishing assignment, each list in walk order. Callers that union them keep that order
+/// (guards first), which a union's display follows.
+pub(super) struct PathProofs<G, A> {
+    pub(super) guards: Vec<G>,
+    pub(super) assigned: Vec<A>,
 }
 
 /// Each incoming path must reach a guard (or an establishing assignment) in the same function
 /// before a loop, goto boundary, or entry point. `guard` says what a condition proves on its
 /// branch (`None`: it is no guard); callers decide which assignments are safe.
-pub(super) fn guarded_on_all_paths<T>(
+pub(super) fn guarded_on_all_paths<G, A>(
     model: &SemanticModel,
     index: &LuaIndexExpr,
     offset: TextSize,
-    mut guard: impl FnMut(LuaExpr, bool) -> Option<T>,
-    mut check_assignment: impl FnMut(&FlowTree, FlowId) -> Option<AssignStep<T>>,
-) -> Option<PathProofs<T>> {
+    mut guard: impl FnMut(LuaExpr, bool) -> Option<G>,
+    mut check_assignment: impl FnMut(&FlowTree, FlowId) -> Option<AssignStep<A>>,
+) -> Option<PathProofs<G, A>> {
     let mut proofs = PathProofs {
         guards: Vec::new(),
         assigned: Vec::new(),

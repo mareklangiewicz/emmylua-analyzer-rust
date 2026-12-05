@@ -40,13 +40,9 @@ pub(super) fn last_element_type(
         model,
         index,
         offset,
-        |cond, truthy| {
-            nonempty_condition(model, &decl, cond, truthy)
-                .unwrap_or(false)
-                .then_some(())
-        },
+        |cond, truthy| (nonempty_condition(model, &decl, cond, truthy) == Some(true)).then_some(()),
         // The whole-function stability check already excludes writes.
-        |_, _| Some(AssignStep::Continue),
+        |_, _| Some(AssignStep::<()>::Continue),
     )?;
     // Keep the current element type, including existing casts on the prefix.
     let components = match model.type_of_expr_at(prefix.get_syntax_id(), offset) {
