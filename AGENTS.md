@@ -39,7 +39,8 @@ gate's light steps. Every heavy step has a wrapper that runs it remotely and giv
 
 - `test --ci` runs the worktree as it is: uncommitted work goes up as a snapshot commit on `ci/<commit8>`, and the
   red tree runs beside it in a parallel job. A fresh worktree costs nothing with `--ci`, so checking many PR
-  branches is one `test --ci` per branch, started together. Without `--ci` a fresh worktree is a cold build:
+  branches is one `test --ci` per branch, started together. A topic worktree's leftover local build goes with
+  `gndx builds emmylua clean --targets-of=NAME,… --apply`. Without `--ci` a fresh worktree is a cold build:
   ~5 CPU-min and 2.3 GB each. On 2026-12-05, twelve of them in a row spun the fan overnight.
 - Local cargo is the exception: the edit-compile-test loop in a worktree that has already built. The lab refuses
   a cold local build (`test`, `build`, `lint`, `install`, `upstream`) and names the remote command. `--cold`
