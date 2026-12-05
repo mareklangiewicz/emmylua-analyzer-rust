@@ -1,49 +1,39 @@
-# Fork-only (mareklangiewicz/emmylua-analyzer-rust): build, test and lint any commit on GitHub's runners
-# instead of a developer's machine. It knows nothing about its callers: a caller dispatches it with a
-# repository and a ref, finds its run by the `request` it passed (echoed in the run name), and
-# downloads what it needs:
+# Fork-only (mareklangiewicz/emmylua-analyzer-rust): run cargo on GitHub's runners instead of a developer's
+# machine. It knows nothing about its callers: a caller dispatches it with `units`, finds its run by the `request`
+# it passed (last in the run name), and downloads one artifact per unit.
 #
-#   artifact `emmylua-<commit>`: emmylua_check, emmylua_ls (release, x86_64 Linux),
-#     build-info.json (repository, ref, commit, rustc, run) and SHA256SUMS
-#   artifact `lint-<commit>`: lint.json (commit, pass, the fmt and clippy verdicts, clippy's version)
-#   the `test` job's conclusion: the whole workspace's `cargo test`
-#   artifact `cargo-<request>-<id>` per unit of `units` (step `cargo`): log.txt (cargo's stdout and stderr, no
-#     colour) and exit (cargo's status). One matrix job `cargo <id>` per unit, each its own checkout:
-#       units = [{"id": "red", "repository": "owner/name", "ref": "<sha>", "args": ["test", "-p", "x", "--", "f"]}]
-#     The job passes whatever cargo returns: the verdict is the caller's, read from the log. Any cargo command
-#     (`test` with filters, `build`, `clippy`) on any commit, so a caller needs no new workflow for a new check.
+# units: a JSON array, one matrix job `cargo <id>` per unit, each its own checkout:
 #
-# The checks are upstream's own (`test.yml`): `cargo fmt --all --check`, clippy with `-D warnings`,
-# `cargo test --workspace --all-features`.
+#   {"id": "lint", "repository": "owner/name", "ref": "<full sha>",
+#    "runs": [["fmt", "--all", "--check"], ["clippy", "--workspace", "--", "-D", "warnings"]],
+#    "collect": ["target/release/emmylua_check"],   optional: files copied into the artifact, with SHA256SUMS
+#    "artifact": "emmylua-<sha>",                   optional: the artifact's name (default cargo-<request>-<id>)
+#    "cache": "release",                            optional: the rust-cache key (default test)
+#    "components": "clippy, rustfmt"}               optional: rustup components
 #
-#   gh workflow run lab.yml --repo mareklangiewicz/emmylua-analyzer-rust \
-#     -f repository=EmmyLuaLs/emmylua-analyzer-rust -f ref=<sha> -f steps=build -f request=<id>
-#   gh workflow run lab.yml --repo mareklangiewicz/emmylua-analyzer-rust -f steps=cargo -f units='[…]' -f request=<id>
+# Each run is `cargo ARGS`, in order, whatever the one before returned. The artifact holds, per run i,
+# log-<i>.txt (stdout and stderr, no colour) and exit-<i> (cargo's status), the collected files, and unit.json
+# (id, repository, ref, commit, rustc, clippy, run, exits). The job passes whatever cargo returns: the verdict is the
+# caller's, from the logs. A build, upstream's whole test, upstream's lint, a red tree's filtered test and a
+# timed-out test alone are all units: a new check needs no new workflow.
+#
+#   gh workflow run lab.yml --repo mareklangiewicz/emmylua-analyzer-rust -f units='[…]' -f what=… -f request=<id>
 
 name: Lab
-run-name: "lab ${{ inputs.repository }}@${{ inputs.ref }} [${{ inputs.steps }}] ${{ inputs.request }}"
+run-name: "lab ${{ inputs.what }} ${{ inputs.request }}"
 
 on:
   workflow_dispatch:
     inputs:
-      repository:
-        description: "The repository to check out (owner/name) for build, test, lint"
-        default: mareklangiewicz/emmylua-analyzer-rust
-        required: false
-      ref:
-        description: "The commit, branch or tag to build, test, lint"
+      units:
+        description: 'JSON [{"id", "repository", "ref", "runs": [[cargo args]], "collect"?, "artifact"?, "cache"?, "components"?}]'
+        required: true
+      what:
+        description: "What the run does, for its name"
         default: ""
         required: false
-      steps:
-        description: "Comma-separated: build, test, lint, cargo"
-        default: build,test,lint
-        required: true
-      units:
-        description: 'For step cargo: JSON [{"id", "repository", "ref", "args": [cargo args]}]'
-        default: "[]"
-        required: false
       request:
-        description: "Any id of the caller's, echoed in the run name so it can find this run"
+        description: "Any id of the caller's, last in the run name so it can find this run"
         default: ""
         required: false
 
@@ -51,109 +41,11 @@ permissions:
   contents: read
 
 env:
-  CARGO_TERM_COLOR: always
+  CARGO_TERM_COLOR: never
   RUST_BACKTRACE: 1
 
 jobs:
-  build:
-    if: contains(format(',{0},', inputs.steps), ',build,')
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          repository: ${{ inputs.repository }}
-          ref: ${{ inputs.ref }}
-      - id: rev
-        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: release
-      - run: cargo build --release -p emmylua_check -p emmylua_ls
-      - name: Collect
-        env:
-          REPOSITORY: ${{ inputs.repository }}
-          REF: ${{ inputs.ref }}
-          COMMIT: ${{ steps.rev.outputs.commit }}
-          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          mkdir out
-          cp target/release/emmylua_check target/release/emmylua_ls out/
-          (cd out && sha256sum emmylua_check emmylua_ls > SHA256SUMS)
-          jq -n --arg repository "$REPOSITORY" --arg ref "$REF" --arg commit "$COMMIT" \
-            --arg rustc "$(rustc --version)" --arg run "$RUN" \
-            '{repository: $repository, ref: $ref, commit: $commit, rustc: $rustc, run: $run}' \
-            > out/build-info.json
-          cat out/build-info.json out/SHA256SUMS
-      - uses: actions/upload-artifact@v4
-        with:
-          name: emmylua-${{ steps.rev.outputs.commit }}
-          path: out/
-          retention-days: 14
-          if-no-files-found: error
-
-  test:
-    if: contains(format(',{0},', inputs.steps), ',test,')
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          repository: ${{ inputs.repository }}
-          ref: ${{ inputs.ref }}
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: test
-      - run: cargo test --workspace --all-features
-
-  lint:
-    if: contains(format(',{0},', inputs.steps), ',lint,')
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          repository: ${{ inputs.repository }}
-          ref: ${{ inputs.ref }}
-      - id: rev
-        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: lint
-      - id: fmt
-        continue-on-error: true
-        run: cargo fmt --all --check
-      - id: clippy
-        continue-on-error: true
-        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
-      - name: Verdict
-        env:
-          COMMIT: ${{ steps.rev.outputs.commit }}
-          FMT: ${{ steps.fmt.outcome }}
-          CLIPPY: ${{ steps.clippy.outcome }}
-        run: |
-          mkdir out
-          jq -n --arg commit "$COMMIT" --arg fmt "$FMT" --arg clippy "$CLIPPY" \
-            --arg toolchain "$(cargo clippy --version)" \
-            '{commit: $commit, fmt: $fmt, clippy: $clippy, pass: ($fmt == "success" and $clippy == "success"),
-              toolchain: $toolchain}' > out/lint.json
-          cat out/lint.json
-      - uses: actions/upload-artifact@v4
-        with:
-          name: lint-${{ steps.rev.outputs.commit }}
-          path: out/
-          retention-days: 14
-      - name: Fail on a failed check
-        if: steps.fmt.outcome != 'success' || steps.clippy.outcome != 'success'
-        run: exit 1
-
   cargo:
-    if: contains(format(',{0},', inputs.steps), ',cargo,')
     name: cargo ${{ matrix.unit.id }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -161,34 +53,56 @@ jobs:
       fail-fast: false
       matrix:
         unit: ${{ fromJSON(inputs.units) }}
-    env:
-      CARGO_TERM_COLOR: never
     steps:
       - uses: actions/checkout@v4
         with:
           repository: ${{ matrix.unit.repository }}
           ref: ${{ matrix.unit.ref }}
+      - id: rev
+        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: ${{ matrix.unit.components || '' }}
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: test
+          shared-key: ${{ matrix.unit.cache || 'test' }}
       - name: cargo
         env:
-          ARGS: ${{ toJSON(matrix.unit.args) }}
+          UNIT: ${{ toJSON(matrix.unit) }}
+          COMMIT: ${{ steps.rev.outputs.commit }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           mkdir out
-          # The args as one shell-quoted word each (jq's @sh), never word-split or expanded.
-          eval "set -- $(jq -r '@sh' <<<"$ARGS")"
-          echo "cargo $*"
-          set +e
-          cargo "$@" > out/log.txt 2>&1
-          echo $? > out/exit
-          set -e
-          echo "exit $(cat out/exit)"
-          tail -n 60 out/log.txt
+          n=$(jq '.runs | length' <<<"$UNIT")
+          for ((i = 0; i < n; i++)); do
+            # The args as one shell-quoted word each (jq's @sh), never word-split or expanded.
+            eval "set -- $(jq -r ".runs[$i] | @sh" <<<"$UNIT")"
+            echo "::group::cargo $*"
+            set +e
+            cargo "$@" > "out/log-$i.txt" 2>&1
+            echo $? > "out/exit-$i"
+            set -e
+            tail -n 60 "out/log-$i.txt"
+            echo "::endgroup::"
+            echo "cargo $* -> exit $(cat "out/exit-$i")"
+          done
+          names=()
+          while IFS= read -r f; do
+            if [ -f "$f" ]; then
+              cp "$f" out/
+              names+=("$(basename "$f")")
+            fi
+          done < <(jq -r '(.collect // [])[]' <<<"$UNIT")
+          if [ ${#names[@]} -gt 0 ]; then (cd out && sha256sum "${names[@]}" > SHA256SUMS && cat SHA256SUMS); fi
+          exits=$(for ((i = 0; i < n; i++)); do cat "out/exit-$i"; done | jq -s .)
+          jq -n --argjson unit "$UNIT" --arg commit "$COMMIT" --arg rustc "$(rustc --version)" \
+            --arg clippy "$(cargo clippy --version 2>/dev/null || true)" --arg run "$RUN" --argjson exits "$exits" \
+            '{id: $unit.id, repository: $unit.repository, ref: $unit.ref, commit: $commit, rustc: $rustc,
+              clippy: $clippy, run: $run, exits: $exits}' > out/unit.json
+          cat out/unit.json
       - uses: actions/upload-artifact@v4
         with:
-          name: cargo-${{ inputs.request }}-${{ matrix.unit.id }}
+          name: ${{ matrix.unit.artifact || format('cargo-{0}-{1}', inputs.request, matrix.unit.id) }}
           path: out/
           retention-days: 14
           if-no-files-found: error
