@@ -92,18 +92,24 @@ added 11 hits (snacks, plenary, sidekick, lspconfig, argparse);
 
 ## Porting a fork fix upstream
 
-- Move the code with `gndx emmylua port A..B T` (or one commit), never `cherry-pick`:
+- Move the code with `gndx emmylua port A..B T` (or one commit, or several ranges in order:
+  `port cd052a7a,6ccc474c T`), never `cherry-pick`:
   `cherry-pick --abort` throws away conflict resolutions already made (#89). It creates worktree T off
   a fetched `origin/main`, applies `git diff A^ B -- F | git apply -3` one file at a time (fork-only
   paths left out) with rerere off, since rerere replays *fork merge* resolutions into upstream's files
   (229756fc's port flipped an upstream test to the fork's codes). A conflicted file keeps its
-  markers and the others stay applied: resolve, `git add`, then `port A..B T --check`. It lists every
+  markers and the others stay applied, and a later range is not started: resolve, `git add`, then
+  `port A..B T --check` (with ranges left: commit, then `port REST T`, as it says). It lists every
   **stray**, a line of the port's diff against `origin/main` that the fork's patch lacks. Each stray
   is a resolution or an adaptation the PR must justify. Starting over is
   `git worktree remove --force` on T; the fork commits are untouched. The first push is
   `git push -u marek T` (Layout in AGENTS.md).
-- Re-measure on upstream main (corpus diff with main as base, and every "before" test run against
-  main's source: `test --red-at=MAIN:FILE`). Fork numbers do not carry over.
+- Re-measure on upstream main: every "before" test run against main's source (`test --ci
+  --red-at=origin/main`, which puts back each source file the branch changed; `:FILE,…` narrows it),
+  and the corpus with `gndx emmylua judge --onto=origin/main BRANCH…` (several branches: a stack,
+  merged in order). It lists only the added lines no reference has (`corpus diff --new-only`: not
+  0.25.1's, not the fork gate base's). Fork numbers do not carry over. `gndx emmylua prs` prints
+  #14's table from GitHub and the local corpus runs.
 - Before the PR goes ready, land the same rule on the fork and diff the fork corpus too. It covers
   the trees main crashes or blows up on (tuis, neotest, bufferline, async.nvim, neovim-runtime), so
   upstream's diff is blind there: 1447 went ready with a rule the fork corpus then changed twice
