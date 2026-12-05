@@ -25,31 +25,42 @@ start at pinned issue #1. Commands: `gndx emmylua --help`, `gndx builds emmylua 
 ## Remote first: this machine is Marek's
 
 Marek uses this machine while agents work, so cargo builds, test runs, lint and corpus runs go to GitHub's
-runners. Here an agent dispatches, waits, downloads and reads; it edits, and runs `probe`, `reduce`, `stack` and the
-gate's light steps. Every heavy step has a wrapper that runs it remotely and gives the same verdict:
+runners (Marek, 2026-12-04). Here an agent dispatches, waits, downloads and reads; it edits, and runs `probe`,
+`reduce`, `stack` and the gate's light steps. Every heavy step has a wrapper that runs it remotely and gives the
+same verdict as a local run:
 
 | Need | Command (runs on GitHub) |
 |---|---|
 | a test, red then green | `gndx emmylua test WT --ci --filter=… [--red-at=… / --red-revert=… / --red-patch=…]` |
-| build, whole tests, lint of a commit | `gndx emmylua ci WT [--steps=build,test,lint]` |
-| judge a fork change | `gndx emmylua judge` |
+| build, whole tests, lint of a commit | `gndx emmylua ci WT [--steps=build,test,lint]` (a CI lint counts as `lint`) |
+| judge a fork change | `gndx emmylua judge` (chains `ci`, a CI corpus run and the diff) |
 | install a build | `gndx builds emmylua install --ci --with-gate` |
 | upstream main's build | `gndx builds emmylua upstream --fetch --ci` |
 | a corpus run | `gndx emmylua corpus run LABEL BIN --ci` |
 
-- `test --ci` runs the worktree as it is: uncommitted work goes up as a snapshot commit on `ci/<commit8>`, and the
-  red tree runs beside it in a parallel job. A fresh worktree costs nothing with `--ci`, so checking many PR
-  branches is one `test --ci` per branch, started together. A topic worktree's leftover local build goes with
-  `gndx builds emmylua clean --targets-of=NAME,… --apply`. Without `--ci` a fresh worktree is a cold build:
-  ~5 CPU-min and 2.3 GB each. On 2026-12-05, twelve of them in a row spun the fan overnight.
-- Local cargo is the exception: the edit-compile-test loop in a worktree that has already built. The lab refuses
-  a cold local build (`test`, `build`, `lint`, `install`, `upstream`) and names the remote command. `--cold`
-  overrides it, only when Marek asks. Local cargo runs at `CPUWeight=idle` (`lab.BUILD_CPU_WEIGHT`), so it yields
-  to his work. Run cargo only through the lab, never bare.
-- A check no wrapper covers yet gets one, not a local run. lab.yml runs any cargo commands on any commit as
-  units, one matrix job each: a new check is a new unit from the lab, not a new workflow (`lab.ci_step_unit`,
-  `ci_cargo` in neospector). Try a workflow change from a `ci/*` branch first:
-  `GNDX_EMMYLUA_CI_REF=ci/<commit8> gndx emmylua …`.
+- `test --ci` runs the worktree as it is: uncommitted work goes up as a snapshot commit, and the red tree runs
+  beside it in a parallel job; timeouts of both run again alone in one more run. A fresh worktree costs nothing
+  with `--ci`, so checking many PR branches is one `test --ci` per branch, started together. A topic worktree's
+  leftover local build goes with `gndx builds emmylua clean --targets-of=NAME,… --apply`.
+- Local cargo is the exception: the edit-compile-test loop in a worktree that has already built. Every local
+  cargo run passes `cargo_unit`, which refuses a cold build (~5 CPU-min and 2.3 GB; on 2026-12-05 twelve in a
+  row spun the fan overnight) and names the remote command; `GNDX_EMMYLUA_COLD=1` overrides it, only when Marek
+  asks. Local cargo runs at `CPUWeight=idle` (`lab.BUILD_CPU_WEIGHT`), so it yields to his work. Run cargo only
+  through the lab, never bare.
+- `corpus run --ci` uses a CI build of BINARY's commit (0.25.1's tag too) and the trees at the frozen list's
+  commits (`corpus pin`, applied only on purpose), each with the lab's cap. CI runs compare with each other;
+  against a local run, snacks.nvim differs (243 gitignored test-dep files exist only here; `corpus pin` names it).
+- The fork's `main` only hosts CI: upstream's main plus `.github/workflows/lab.yml` and `corpus.yml` (worktree
+  `ci-host`), generic `workflow_dispatch` workflows that know nothing about their callers. lab.yml takes `units`
+  (each: commit, cargo runs, files to collect, artifact name, cache key) and returns each run's log and exit
+  status. Build, upstream's test, lint, a red tree's test and a timeout alone are all units, their arguments
+  defined once in the lab beside the local commands that use the same lists (`lab.ci_step_unit`, `ci_cargo`).
+  A check no wrapper covers yet gets a unit, not a local run. Try a workflow change from a `ci/*` branch first:
+  `GNDX_EMMYLUA_CI_REF=ci/<commit8> gndx emmylua …`. Upstream's own workflows stay disabled on the fork.
+- A commit on no fork branch is pushed to `ci/<commit8>` on `marek` without asking, and deleted when its run
+  ends. A killed or timed-out command leaves its branch: `gndx emmylua ci prune --apply` deletes every `ci/*`
+  branch, and refuses while a lab or corpus run is not completed. Every other fork branch, `marek-main-fixes`
+  included, is pushed by Marek.
 
 ## The gated path (the only one; #1 links here)
 
@@ -111,28 +122,6 @@ Commits that only touch `*.md` reuse the build of the commit under them, in `ci`
 - `lint` verdicts depend on the toolchain: keep `rustup update stable` level with upstream CI.
 - Keep a current upstream main build: `gndx builds emmylua upstream --fetch --ci` whenever
   origin/main moves. Its worktree `upstream-main` stays put.
-
-## How the remote pieces fit
-
-Release builds, full test runs, lint and corpus runs go to GitHub's runners, not this machine
-(Marek, 2026-12-04; see "Remote first"). `judge` chains the pieces; each also runs alone:
-
-- `gndx emmylua ci` is one round (build, test, lint); `gndx builds emmylua install --ci` and
-  `upstream --ci` take CI's build. A CI lint counts as `lint`.
-- `gndx emmylua corpus run LABEL BINARY --ci` runs the corpus on runners with a CI build of
-  BINARY's commit (0.25.1's tag too), the trees at the frozen list's commits (`corpus pin`, applied
-  only on purpose), each with the lab's cap. CI runs compare with each other; against a local run,
-  snacks.nvim differs (243 gitignored test-dep files exist only here; `corpus pin` names it).
-- The fork's `main` only hosts CI: upstream's main plus the `.github/workflows/lab.yml` and
-  `corpus.yml` commits (worktree `ci-host`), generic `workflow_dispatch` workflows. lab.yml takes `units`
-  (each: commit, cargo runs, files to collect, artifact name, cache key) and returns each run's log and exit
-  status; build, upstream's test and lint are units like any other, so their arguments live once, in the lab,
-  beside the local commands that use the same lists. It knows nothing about its callers, and no lab code lives
-  in this repo. Upstream's own workflows stay disabled on the fork.
-- A commit on no fork branch is pushed to `ci/<commit8>` on `marek` without asking, and deleted when its run
-  ends. A killed or timed-out command leaves its branch: `gndx emmylua ci prune --apply` deletes every `ci/*`
-  branch, and refuses while a lab or corpus run is active. Every other fork branch, `marek-main-fixes`
-  included, is pushed by Marek.
 
 ## Merging upstream
 
