@@ -128,8 +128,10 @@ Release builds, full test runs, lint and corpus runs go to GitHub's runners, not
   status; build, upstream's test and lint are units like any other, so their arguments live once, in the lab,
   beside the local commands that use the same lists. It knows nothing about its callers, and no lab code lives
   in this repo. Upstream's own workflows stay disabled on the fork.
-- A commit on no fork branch is pushed to `ci/<commit8>` on `marek` without asking. Every other
-  fork branch, `marek-main-fixes` included, is pushed by Marek.
+- A commit on no fork branch is pushed to `ci/<commit8>` on `marek` without asking, and deleted when its run
+  ends. A killed or timed-out command leaves its branch: `gndx emmylua ci prune --apply` deletes every `ci/*`
+  branch, and refuses while a lab or corpus run is active. Every other fork branch, `marek-main-fixes`
+  included, is pushed by Marek.
 
 ## Merging upstream
 
