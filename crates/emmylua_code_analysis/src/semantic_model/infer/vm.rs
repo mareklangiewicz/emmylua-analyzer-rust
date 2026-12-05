@@ -42,7 +42,8 @@ use crate::semantic_model::type_eval::{
 use crate::{
     AsyncState, FileId, GenericTpl, GenericTplId, InFiled, LuaAliasCallKind, LuaArrayType,
     LuaFunctionType, LuaGenericType, LuaMemberKey, LuaObjectType, LuaTupleStatus, LuaTupleType,
-    LuaType, LuaTypeDeclId, LuaTypeNode, TypeDef, TypeDefKind, TypeScope, VariadicType,
+    LuaType, LuaTypeDeclId, LuaTypeNode, LuaUnionType, TypeDef, TypeDefKind, TypeScope,
+    VariadicType,
 };
 
 use super::call_alignment::CallAlignment;
@@ -811,81 +812,77 @@ impl<'a> InferVm<'a> {
         model.is_std_file(file_id)
     }
 
-    fn index_member_dynamic(&mut self, owner: Value, key: Value) -> Value {
-        // A non-literal key (`t[k]` with `k: string`) reads the matching index signature;
-        // literal keys and unions of them take the named-member path below.
-        if !matches!(
-            &key.ty,
-            LuaType::StringConst(_)
-                | LuaType::DocStringConst(_)
-                | LuaType::IntegerConst(_)
-                | LuaType::DocIntegerConst(_)
-                | LuaType::Union(_)
-        ) && !matches!(&owner.ty, LuaType::TableConst(_) | LuaType::Array(_))
-            && let Some(ty) = index_signature_type(self.model, &owner.ty, &key.ty)
-        {
-            return Value::plain(ty);
+    /// A union of literal keys (`t[k]` with `k: 'a'|'b'`): the union of each named member's type.
+    fn index_member_union_key(&mut self, owner: Value, union: &LuaUnionType) -> Value {
+        let mut types = Vec::new();
+        let mut any_string = false;
+        let mut any_numeric = false;
+        for component in union.iter() {
+            match component {
+                LuaType::StringConst(s) | LuaType::DocStringConst(s) => {
+                    any_string = true;
+                    let value = self
+                        .index_member(owner.clone(), &LuaMemberKey::Name(SmolStr::new(s.as_str())));
+                    if !matches!(value.ty, LuaType::Unknown) {
+                        if !types.contains(&value.ty) {
+                            types.push(value.ty);
+                        }
+                    }
+                }
+                LuaType::IntegerConst(i) | LuaType::DocIntegerConst(i) => {
+                    any_numeric = true;
+                    let value = self.index_member(owner.clone(), &LuaMemberKey::Integer(*i));
+                    if !matches!(value.ty, LuaType::Unknown) && !types.contains(&value.ty) {
+                        types.push(value.ty);
+                    }
+                }
+                LuaType::Number | LuaType::Integer | LuaType::FloatConst(_) => {
+                    any_numeric = true;
+                }
+                LuaType::Nil => {}
+                _ => return Value::plain(LuaType::Unknown),
+            }
         }
+        if let LuaType::Array(array) = &owner.ty {
+            if any_numeric
+                && !types
+                    .iter()
+                    .any(|ty| matches!(ty, LuaType::Nil) || ty == array.get_base())
+            {
+                types.push(self.model.array_index_element(array.get_base().clone()));
+            }
+        }
+        if any_string && !types.is_empty() {
+            return Value::plain(LuaType::from_vec(types));
+        }
+        if any_numeric && !types.is_empty() {
+            return Value::plain(LuaType::from_vec(types));
+        }
+        Value::plain(LuaType::Unknown)
+    }
+
+    fn index_member_dynamic(&mut self, owner: Value, key: Value) -> Value {
+        // Literal keys and unions of them take the named-member path.
         match &key.ty {
             LuaType::StringConst(s) | LuaType::DocStringConst(s) => {
-                self.index_member(owner, &LuaMemberKey::Name(SmolStr::new(s.as_str())))
+                return self.index_member(owner, &LuaMemberKey::Name(SmolStr::new(s.as_str())));
             }
             LuaType::IntegerConst(i) | LuaType::DocIntegerConst(i) => {
                 if let LuaType::Array(array) = &owner.ty {
                     return Value::plain(self.model.array_index_element(array.get_base().clone()));
                 }
-                self.index_member(owner, &LuaMemberKey::Integer(*i))
+                return self.index_member(owner, &LuaMemberKey::Integer(*i));
             }
-            LuaType::Union(union) => {
-                let mut types = Vec::new();
-                let mut any_string = false;
-                let mut any_numeric = false;
-                for component in union.iter() {
-                    match component {
-                        LuaType::StringConst(s) | LuaType::DocStringConst(s) => {
-                            any_string = true;
-                            let value = self.index_member(
-                                owner.clone(),
-                                &LuaMemberKey::Name(SmolStr::new(s.as_str())),
-                            );
-                            if !matches!(value.ty, LuaType::Unknown) {
-                                if !types.contains(&value.ty) {
-                                    types.push(value.ty);
-                                }
-                            }
-                        }
-                        LuaType::IntegerConst(i) | LuaType::DocIntegerConst(i) => {
-                            any_numeric = true;
-                            let value =
-                                self.index_member(owner.clone(), &LuaMemberKey::Integer(*i));
-                            if !matches!(value.ty, LuaType::Unknown) && !types.contains(&value.ty) {
-                                types.push(value.ty);
-                            }
-                        }
-                        LuaType::Number | LuaType::Integer | LuaType::FloatConst(_) => {
-                            any_numeric = true;
-                        }
-                        LuaType::Nil => {}
-                        _ => return Value::plain(LuaType::Unknown),
-                    }
-                }
-                if let LuaType::Array(array) = &owner.ty {
-                    if any_numeric
-                        && !types
-                            .iter()
-                            .any(|ty| matches!(ty, LuaType::Nil) || ty == array.get_base())
-                    {
-                        types.push(self.model.array_index_element(array.get_base().clone()));
-                    }
-                }
-                if any_string && !types.is_empty() {
-                    return Value::plain(LuaType::from_vec(types));
-                }
-                if any_numeric && !types.is_empty() {
-                    return Value::plain(LuaType::from_vec(types));
-                }
-                Value::plain(LuaType::Unknown)
-            }
+            LuaType::Union(union) => return self.index_member_union_key(owner, union),
+            _ => {}
+        }
+        // Any other key (`t[k]` with `k: string`) reads the matching index signature first.
+        if !matches!(&owner.ty, LuaType::TableConst(_) | LuaType::Array(_))
+            && let Some(ty) = index_signature_type(self.model, &owner.ty, &key.ty)
+        {
+            return Value::plain(ty);
+        }
+        match &key.ty {
             LuaType::Ref(_) | LuaType::Def(_) => {
                 if is_enum_like_dynamic_key(self.model, &key.ty) {
                     // Enum member used as a key: resolve owner fields by each enum member name.

@@ -1507,7 +1507,7 @@ pub(super) fn type_of_expr_at_node(
 }
 
 /// A declaration and literal keys identify an access independently of member declarations.
-/// Dynamic keys are wildcards for writes; alone they cannot establish a guard (see `dynamic_keys`).
+/// Dynamic keys are wildcards for writes; alone they cannot establish a guard (see `IndexTarget`).
 fn index_access_path(
     model: &SemanticModel,
     expr: &LuaExpr,
@@ -1522,26 +1522,29 @@ fn index_access_path(
             }
             LuaExpr::ParenExpr(paren) => expr = paren.get_expr()?,
             LuaExpr::IndexExpr(index) => {
-                keys.push(match index.get_index_key()? {
-                    emmylua_parser::LuaIndexKey::Integer(num) => match num.get_number_value() {
-                        emmylua_parser::NumberResult::Int(i) => LuaMemberKey::Integer(i),
-                        emmylua_parser::NumberResult::Uint(i) => LuaMemberKey::Integer(i as i64),
-                        emmylua_parser::NumberResult::Float(f) => {
-                            semantic_db::types::exact_integer(f)
-                                .map(LuaMemberKey::Integer)
-                                .unwrap_or(LuaMemberKey::None)
-                        }
-                        _ => LuaMemberKey::None,
-                    },
-                    emmylua_parser::LuaIndexKey::Idx(i) => LuaMemberKey::Integer(i as i64),
-                    emmylua_parser::LuaIndexKey::Expr(_) => LuaMemberKey::None,
-                    _ => member_key_from_index_expr(model, &index)?,
-                });
+                keys.push(literal_member_key(model, &index)?);
                 expr = index.get_prefix_expr()?;
             }
             _ => return None,
         }
     }
+}
+
+/// An index's key as written: `None` for an expression key (`t[k]`) and a non-integer number.
+fn literal_member_key(model: &SemanticModel, index: &LuaIndexExpr) -> Option<LuaMemberKey> {
+    Some(match index.get_index_key()? {
+        emmylua_parser::LuaIndexKey::Integer(num) => match num.get_number_value() {
+            emmylua_parser::NumberResult::Int(i) => LuaMemberKey::Integer(i),
+            emmylua_parser::NumberResult::Uint(i) => LuaMemberKey::Integer(i as i64),
+            emmylua_parser::NumberResult::Float(f) => semantic_db::types::exact_integer(f)
+                .map(LuaMemberKey::Integer)
+                .unwrap_or(LuaMemberKey::None),
+            _ => LuaMemberKey::None,
+        },
+        emmylua_parser::LuaIndexKey::Idx(i) => LuaMemberKey::Integer(i as i64),
+        emmylua_parser::LuaIndexKey::Expr(_) => LuaMemberKey::None,
+        _ => member_key_from_index_expr(model, index)?,
+    })
 }
 
 /// What a dynamic key reads: the access path of a name or field (`t[k]`, `t[o.k]`), or the length of
@@ -1581,43 +1584,98 @@ impl DynamicKey {
     }
 }
 
-/// The dynamic keys of an access, outermost access first: `toks[k].sub[j]` gives `[k, j]`. None
-/// when one is not a `DynamicKey`. Literal keys are skipped, so each `None` key in the access path
-/// lines up with one of these (`toks[k] and toks[k].line`).
-fn dynamic_keys(model: &SemanticModel, expr: &LuaExpr) -> Option<Vec<DynamicKey>> {
-    let mut expr = expr.clone();
-    let mut keys = Vec::new();
-    loop {
-        match expr {
-            LuaExpr::NameExpr(_) => {
-                keys.reverse();
-                return Some(keys);
-            }
-            LuaExpr::ParenExpr(paren) => expr = paren.get_expr()?,
-            LuaExpr::IndexExpr(index) => {
-                if let emmylua_parser::LuaIndexKey::Expr(key) = index.get_index_key()? {
-                    keys.push(DynamicKey::of(model, &key)?);
-                }
-                expr = index.get_prefix_expr()?;
-            }
-            _ => return None,
+/// One key of an `IndexTarget`: written as a literal, or dynamic (`t[k]`) and identified by what it
+/// reads.
+#[derive(Clone, PartialEq, Eq)]
+enum TargetKey {
+    Member(LuaMemberKey),
+    Dynamic(DynamicKey),
+}
+
+/// An access identified by its owner and its keys, outermost access first.
+#[derive(Clone, PartialEq, Eq)]
+struct IndexTarget {
+    owner: SemanticId,
+    keys: Vec<TargetKey>,
+}
+
+impl IndexTarget {
+    fn of_path((owner, keys): (SemanticId, Vec<LuaMemberKey>)) -> Self {
+        Self {
+            owner,
+            keys: keys.into_iter().map(TargetKey::Member).collect(),
         }
+    }
+
+    /// The access as written, each expression key a `DynamicKey` (`toks[k].sub[j]`). None when a
+    /// key is neither a literal nor a `DynamicKey`; no alias is expanded.
+    fn written(model: &SemanticModel, expr: &LuaExpr) -> Option<Self> {
+        let mut expr = expr.clone();
+        let mut keys = Vec::new();
+        loop {
+            match expr {
+                LuaExpr::NameExpr(name) => {
+                    keys.reverse();
+                    let owner = model.resolve_name(name.get_position())?;
+                    return Some(Self { owner, keys });
+                }
+                LuaExpr::ParenExpr(paren) => expr = paren.get_expr()?,
+                LuaExpr::IndexExpr(index) => {
+                    keys.push(match index.get_index_key()? {
+                        emmylua_parser::LuaIndexKey::Expr(key) => {
+                            TargetKey::Dynamic(DynamicKey::of(model, &key)?)
+                        }
+                        _ => match literal_member_key(model, &index)? {
+                            LuaMemberKey::None => return None,
+                            key => TargetKey::Member(key),
+                        },
+                    });
+                    expr = index.get_prefix_expr()?;
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    fn is_dynamic(&self) -> bool {
+        self.keys
+            .iter()
+            .any(|key| matches!(key, TargetKey::Dynamic(_)))
+    }
+
+    /// Whether `path` names this access, read without its dynamic keys.
+    fn is_path(&self, (owner, keys): &(SemanticId, Vec<LuaMemberKey>)) -> bool {
+        owner == &self.owner
+            && keys.len() == self.keys.len()
+            && keys
+                .iter()
+                .zip(&self.keys)
+                .all(|(key, target)| matches!(target, TargetKey::Member(member) if member == key))
+    }
+
+    /// Whether a write to `written` may change this access (`write_affects_keys`, a dynamic key
+    /// matching any key), or what one of its dynamic keys reads.
+    fn changed_by(&self, written: &(SemanticId, Vec<LuaMemberKey>)) -> bool {
+        let members = self.keys.iter().map(|key| match key {
+            TargetKey::Member(member) => Some(member),
+            TargetKey::Dynamic(_) => None,
+        });
+        write_affects_keys(written, &self.owner, members)
+            || self.keys.iter().any(|key| match key {
+                TargetKey::Dynamic(dynamic) => dynamic.changed_by(written),
+                TargetKey::Member(_) => false,
+            })
     }
 }
 
-/// An access identified by its owner, its keys and what its dynamic keys read.
-type IndexTarget = ((SemanticId, Vec<LuaMemberKey>), Vec<DynamicKey>);
-
-/// The access's target. With dynamic keys the access is only matched syntactically (no alias
-/// expansion), so every `None` key lines up with one `DynamicKey`.
+/// The access's target. With dynamic keys the access is only matched as written (no alias
+/// expansion).
 fn index_target(model: &SemanticModel, access: &LuaExpr) -> Option<IndexTarget> {
     let path = stable_access_path(model, access).or_else(|| index_access_path(model, access))?;
     if !path.1.iter().any(LuaMemberKey::is_none) {
-        return Some((path, Vec::new()));
+        return Some(IndexTarget::of_path(path));
     }
-    let path = index_access_path(model, access)?;
-    let keys = dynamic_keys(model, access)?;
-    (path.1.iter().filter(|key| key.is_none()).count() == keys.len()).then_some((path, keys))
+    IndexTarget::written(model, access)
 }
 
 /// Whether `expr` reads the same access as `target` (see `index_target`). Without the guarded
@@ -1628,15 +1686,13 @@ fn reads_index_target(
     access: Option<&LuaExpr>,
     expr: &LuaExpr,
 ) -> bool {
-    if target.1.is_empty() {
+    if !target.is_dynamic() {
         return access
             .and_then(|access| stable_access_path_at(model, expr, access))
             .or_else(|| index_access_path(model, expr))
-            .as_ref()
-            == Some(&target.0);
+            .is_some_and(|path| target.is_path(&path));
     }
-    index_access_path(model, expr).as_ref() == Some(&target.0)
-        && dynamic_keys(model, expr).as_ref() == Some(&target.1)
+    IndexTarget::written(model, expr).as_ref() == Some(target)
 }
 
 /// Require a guard on every incoming path, with no intervening direct write (to the access, or to
@@ -1665,20 +1721,13 @@ fn guarded_index_type(
     };
     let access = LuaExpr::IndexExpr(index.clone());
     let target = index_target(model, &access)?;
-    let mut narrowings = Vec::new();
-    let mut assigned = Vec::new();
-    guarded_on_all_paths(
+    let proofs = guarded_on_all_paths(
         model,
         index,
         offset,
         |cond, truthy| {
-            if let Some(guard) = narrow_index_condition(model, &target, Some(&access), cond, truthy)
-            {
-                narrowings.push(guard);
-                true
-            } else {
-                false
-            }
+            narrow_index_condition(model, &target, Some(&access), cond, truthy)
+                .map(|narrowing| apply_narrowing(model, ty.clone(), &narrowing))
         },
         |tree, current| {
             let assign = flow_assign_stat(model, tree, current)?;
@@ -1688,16 +1737,14 @@ fn guarded_index_type(
                 let expr = LuaExpr::cast(var.syntax().clone())?;
                 // Literal-key writes are the member flow's (with `---@type` fallbacks); this
                 // settles only accesses through dynamic keys.
-                if !target.1.is_empty() && reads_index_target(model, &target, Some(&access), &expr)
-                {
+                if target.is_dynamic() && reads_index_target(model, &target, Some(&access), &expr) {
                     // Without its own value (`t[k], x = f()`) the write's type is not tracked.
                     value = Some(values.get(i)?.clone());
                     continue;
                 }
                 if let Some(written) =
                     stable_access_path(model, &expr).or_else(|| index_access_path(model, &expr))
-                    && (path_write_affects(&written, &target.0.0, &target.0.1)
-                        || target.1.iter().any(|key| key.changed_by(&written)))
+                    && target.changed_by(&written)
                 {
                     return None;
                 }
@@ -1709,14 +1756,13 @@ fn guarded_index_type(
             if value_ty.is_unknown() {
                 return None;
             }
-            assigned.push(value_ty);
-            Some(AssignStep::Established)
+            Some(AssignStep::Established(value_ty))
         },
     )?;
-    narrowings
-        .iter()
-        .map(|narrowing| apply_narrowing(model, ty.clone(), narrowing))
-        .chain(assigned)
+    proofs
+        .guards
+        .into_iter()
+        .chain(proofs.assigned)
         .reduce(merge_types)
 }
 
@@ -2520,13 +2566,21 @@ fn path_write_affects(
     owner: &SemanticId,
     keys: &[LuaMemberKey],
 ) -> bool {
+    write_affects_keys(written, owner, keys.iter().map(Some))
+}
+
+/// Whether a write to `written` may change the access `owner` + `keys`: a write to it or to one of
+/// its owners. An unknown key on either side (`None`, a dynamic key) matches any key.
+fn write_affects_keys<'a>(
+    written: &(SemanticId, Vec<LuaMemberKey>),
+    owner: &SemanticId,
+    keys: impl ExactSizeIterator<Item = Option<&'a LuaMemberKey>>,
+) -> bool {
     &written.0 == owner
         && written.1.len() <= keys.len()
-        && written
-            .1
-            .iter()
-            .zip(keys)
-            .all(|(written, key)| written.is_none() || key.is_none() || written == key)
+        && written.1.iter().zip(keys).all(|(written, key)| {
+            written.is_none() || key.is_none_or(|key| key.is_none() || written == key)
+        })
 }
 
 /// Expand initializer aliases without inferring types. Each captured member path
