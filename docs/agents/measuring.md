@@ -95,7 +95,11 @@ added 11 hits (snacks, plenary, sidekick, lspconfig, argparse);
   then, in it, for the fork range A..B, one file at a time:
   `git -C <fork worktree> diff A^ B -- F | git apply -3`. Leave out the fork-only paths
   (`AGENTS.md`, `docs/agents/`). A conflicted file keeps its markers in place and the others stay
-  applied. Resolve it, `git add` it and go on: no step undoes another. Starting over is
+  applied. Resolve it, `git add` it and go on: no step undoes another. A conflict that reports
+  "Resolved … using previous resolution" got rerere's cached resolution from a *fork merge*: it can
+  carry fork-only expectations into upstream's tests (229756fc's port flipped an upstream test to
+  the fork's codes). Diff each such file against `origin/main` before committing: only your lines
+  may differ. Starting over is
   `git worktree remove --force` on T, and the fork commits are untouched. The first push is `git push -u marek T` (Layout in AGENTS.md).
 - Re-measure on upstream main (corpus diff with main as base, and every "before" test run against
   main's source: `test --red-at=MAIN:FILE`). Fork numbers do not carry over.
