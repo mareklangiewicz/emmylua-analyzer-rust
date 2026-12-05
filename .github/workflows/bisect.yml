@@ -36,7 +36,7 @@ on:
         description: "owner/name holding OLD and NEW"
         required: true
       old:
-        description: "The older end (full commit)"
+        description: "The older end (full commit on NEW's first-parent chain)"
         required: true
       new:
         description: "The newer end (full commit); the probes are its first-parent chain after OLD"
@@ -233,6 +233,10 @@ jobs:
             echo "probe ${c:0:10} $verdict ($outcome, matched $matched, cpu ${cpus[*]:-}) $subject" >&2
             echo "$verdict"
           }
+          # An ancestor reached through a merge's other parent is not a valid baseline.
+          if ! git rev-list --first-parent "$NEW" | grep -Fx -- "$OLD" >/dev/null; then
+            finish "" "OLD is not on NEW's first-parent chain"
+          fi
           mapfile -t commits < <(git rev-list --first-parent --reverse "$OLD..$NEW")
           [ "${#commits[@]}" -gt 0 ] || finish "" "no commits after OLD on NEW's first-parent chain"
           [ "${commits[-1]}" = "$NEW" ] || finish "" "NEW is not the tip of its own first-parent chain"
