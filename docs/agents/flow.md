@@ -70,7 +70,8 @@ From the read's flow node, walk antecedents:
 - `TrueCondition`/`FalseCondition`: unless `path.ignore_guards` (an assign-target query), push the
   `Narrowing` from `narrow_member_condition` (4903) onto `PathState.narrowings` (2425).
 - `TagCast`: push a `CastOp` with the narrowing count when met. A cast of the read's owner
-  (`---@cast t T` for `t.x`) narrows the member's state before it by T's field (#114).
+  (`---@cast t T` for `t.x`) pushes `CastOp::Narrow(T's field)`: `finalize` narrows whatever the
+  walk ends on to it (`narrow_to`, #114).
 - `Start`/`Unreachable` or no antecedent: the entry type, finalized with the whole path.
 
 `finalize` (3398) applies casts and guards in program order (far to near).
