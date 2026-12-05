@@ -107,6 +107,11 @@ added 11 hits (snacks, plenary, sidekick, lspconfig, argparse);
   is a resolution or an adaptation the PR must justify. Starting over is
   `git worktree remove --force` on T; the fork commits are untouched. The first push is
   `git push -u marek T` (Layout in AGENTS.md).
+- A fork refactor of code an open PR introduced is **rewritten** on the PR's branch, by hand, against
+  the branch's own code; `port` is for a fork fix new to upstream. The fork's patch of that code sits on
+  fork-only code around it, which `port` carries along: the IndexTarget refactor (d829fd01, 3af64f9b)
+  went to 1517 as 1c3eb136 and to 1340 as merge c06b109f, rewritten, after `port` brought fork-only
+  code into both (2026-12-05). Re-measure the rewrite as any port (next item).
 - Re-measure on upstream main: every "before" test run against main's source (`test --ci
   --red-at=origin/main`, which puts back each source file the branch changed; `:FILE,…` narrows it),
   and the corpus with `gndx emmylua judge --onto=origin/main BRANCH…` (several branches: a stack,
