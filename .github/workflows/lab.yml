@@ -7,12 +7,18 @@
 #     build-info.json (repository, ref, commit, rustc, run) and SHA256SUMS
 #   artifact `lint-<commit>`: lint.json (commit, pass, the fmt and clippy verdicts, clippy's version)
 #   the `test` job's conclusion: the whole workspace's `cargo test`
+#   artifact `cargo-<request>-<id>` per unit of `units` (step `cargo`): log.txt (cargo's stdout and stderr, no
+#     colour) and exit (cargo's status). One matrix job `cargo <id>` per unit, each its own checkout:
+#       units = [{"id": "red", "repository": "owner/name", "ref": "<sha>", "args": ["test", "-p", "x", "--", "f"]}]
+#     The job passes whatever cargo returns: the verdict is the caller's, read from the log. Any cargo command
+#     (`test` with filters, `build`, `clippy`) on any commit, so a caller needs no new workflow for a new check.
 #
 # The checks are upstream's own (`test.yml`): `cargo fmt --all --check`, clippy with `-D warnings`,
 # `cargo test --workspace --all-features`.
 #
 #   gh workflow run lab.yml --repo mareklangiewicz/emmylua-analyzer-rust \
 #     -f repository=EmmyLuaLs/emmylua-analyzer-rust -f ref=<sha> -f steps=build -f request=<id>
+#   gh workflow run lab.yml --repo mareklangiewicz/emmylua-analyzer-rust -f steps=cargo -f units='[…]' -f request=<id>
 
 name: Lab
 run-name: "lab ${{ inputs.repository }}@${{ inputs.ref }} [${{ inputs.steps }}] ${{ inputs.request }}"
@@ -21,16 +27,21 @@ on:
   workflow_dispatch:
     inputs:
       repository:
-        description: "The repository to check out (owner/name)"
+        description: "The repository to check out (owner/name) for build, test, lint"
         default: mareklangiewicz/emmylua-analyzer-rust
-        required: true
+        required: false
       ref:
-        description: "The commit, branch or tag to build"
-        required: true
+        description: "The commit, branch or tag to build, test, lint"
+        default: ""
+        required: false
       steps:
-        description: "Comma-separated: build, test, lint"
+        description: "Comma-separated: build, test, lint, cargo"
         default: build,test,lint
         required: true
+      units:
+        description: 'For step cargo: JSON [{"id", "repository", "ref", "args": [cargo args]}]'
+        default: "[]"
+        required: false
       request:
         description: "Any id of the caller's, echoed in the run name so it can find this run"
         default: ""
@@ -140,3 +151,44 @@ jobs:
       - name: Fail on a failed check
         if: steps.fmt.outcome != 'success' || steps.clippy.outcome != 'success'
         run: exit 1
+
+  cargo:
+    if: contains(format(',{0},', inputs.steps), ',cargo,')
+    name: cargo ${{ matrix.unit.id }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        unit: ${{ fromJSON(inputs.units) }}
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ matrix.unit.repository }}
+          ref: ${{ matrix.unit.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test
+      - name: cargo
+        env:
+          ARGS: ${{ toJSON(matrix.unit.args) }}
+        run: |
+          mkdir out
+          # The args as one shell-quoted word each (jq's @sh), never word-split or expanded.
+          eval "set -- $(jq -r '@sh' <<<"$ARGS")"
+          echo "cargo $*"
+          set +e
+          cargo "$@" > out/log.txt 2>&1
+          echo $? > out/exit
+          set -e
+          echo "exit $(cat out/exit)"
+          tail -n 60 out/log.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cargo-${{ inputs.request }}-${{ matrix.unit.id }}
+          path: out/
+          retention-days: 14
+          if-no-files-found: error
