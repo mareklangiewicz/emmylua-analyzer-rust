@@ -24,6 +24,9 @@ read the section for the path you are on.
 - Run-to-run noise: `corpus repeat LABEL BIN` (#61), then `corpus diff A B --noise=LABEL` folds
   each changed hit whose key varies between those runs on the same checkout (#90). Matching is per
   key, so a real change in a noisy file still shows. The diff also prints each side's summed CPU.
+  A CI run's reruns come from `corpus rerun LABEL [--runs=N]` (`LABEL-2`, `-3` …): the same build,
+  config, trees and timeout. A noise set of runs under other timeouts is refused: a gate run (30 s)
+  and `corpus run --ci` reruns (120 s) differ on mason by timeout vs refusal, not by noise.
 - A scratch run goes with `corpus drop LABEL… --apply` (a plan without it); it refuses `gate-*` runs
   and #1's base set.
 - Every corpus run keeps its binary at `~/.cache/gndx/emmylua-corpus/<LABEL>/emmylua_check`: probe
@@ -109,9 +112,9 @@ added 11 hits (snacks, plenary, sidekick, lspconfig, argparse);
   and the corpus with `gndx emmylua judge --onto=origin/main BRANCH…` (several branches: a stack,
   merged in order). It lists only the added lines no reference has (`corpus diff --new-only`: not
   0.25.1's, not the fork gate base's). Fork numbers do not carry over. Main's own runs differ by
-  ~60 record-order lines (#59 is fork-only): before reading a FAIL, rerun main
-  (`corpus run ci-<main8>-<MMDD>-2 <its CI build> --ci`, and `-3`) and pass `--noise=ci-<main8>-<MMDD>`.
-  Two runs were not enough on 2026-12-05 (1473: 3 lines left with two, 0 with three).
+  ~60 record-order lines (#59 is fork-only), so `judge --onto` reruns main's run twice (`corpus rerun`,
+  kept for the next judge onto the same REF) and folds that noise always. Two runs were not enough on
+  2026-12-05 (1473: 3 lines left with two, 0 with three).
   `gndx emmylua prs` prints #14's table from GitHub and the local corpus runs, a judged merge's run
   for each head it merged (`onto.json`); `--write` puts it in #14 between its `tracker:prs` markers.
 - Before the PR goes ready, land the same rule on the fork and diff the fork corpus too. It covers

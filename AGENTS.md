@@ -107,7 +107,7 @@ Commits that only touch `*.md` reuse the build of the commit under them, in `ci`
   evidence (`mutant` writes the patch, `test --red-patch` runs it); a `resources/std` edit;
   timings; a crash, hang or blowup; an editor fix.
 - A changed corpus line that may be run-to-run **noise** (record-field order, file order): fold it
-  with `corpus diff --noise=LABEL` (a `corpus repeat`, or a run and its reruns `LABEL-2`…) or show
+  with `corpus diff --noise=LABEL` (a `corpus repeat`, or a CI run and its `corpus rerun`s `LABEL-2`…) or show
   each rerun's count with `--also=`, before calling it a change.
 - **Porting a fork fix upstream:** `gndx emmylua port A..B T`, then `measuring.md` § Porting.
 
