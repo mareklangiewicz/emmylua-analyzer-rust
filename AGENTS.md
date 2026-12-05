@@ -83,7 +83,8 @@ same verdict as a local run:
 5. Push `marek-main-fixes`: Marek's call.
 
 Commits that only touch `*.md` reuse the build of the commit under them, in `ci`, `install --ci` and
-`judge`. When a CI download fails after its retries, `corpus run … --ci --ci-run=ID` fetches the finished run.
+`judge`. A CI round runs only the steps its commit has not passed: a passed lint or test (ledger) and an
+unexpired build artifact are reused, a failure runs again. When a CI download fails after its retries, `corpus run … --ci --ci-run=ID` fetches the finished run.
 
 ## Measuring: the three-way table comes first
 
