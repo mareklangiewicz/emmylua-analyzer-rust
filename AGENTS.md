@@ -37,6 +37,8 @@ same verdict as a local run:
 | install a build | `gndx builds emmylua install --ci --with-gate` |
 | upstream main's build | `gndx builds emmylua upstream --fetch --ci` |
 | a corpus run | `gndx emmylua corpus run LABEL BIN --ci` |
+| the commit that changes a hit on a fixture | `gndx emmylua bisect hit OLD NEW FIXTURE --code=… [--file= --line= --message=]` |
+| the commit that made a tree slow | `gndx emmylua bisect GOOD BAD --tree=… --above=S --ci` |
 
 - `test --ci` runs the worktree as it is: uncommitted work goes up as a snapshot commit, and the red tree runs
   beside it in a parallel job; timeouts of both run again alone in one more run. A fresh worktree costs nothing
@@ -50,13 +52,19 @@ same verdict as a local run:
 - `corpus run --ci` uses a CI build of BINARY's commit (0.25.1's tag too) and the trees at the frozen list's
   commits (`corpus pin`, applied only on purpose), each with the lab's cap. CI runs compare with each other;
   against a local run, snacks.nvim differs (243 gitignored test-dep files exist only here; `corpus pin` names it).
-- The fork's `main` only hosts CI: upstream's main plus `.github/workflows/lab.yml` and `corpus.yml` (worktree
-  `ci-host`), generic `workflow_dispatch` workflows that know nothing about their callers. lab.yml takes `units`
+- The fork's `main` only hosts CI: upstream's main plus `.github/workflows/lab.yml`, `corpus.yml` and `bisect.yml`
+  (worktree `ci-host`), generic `workflow_dispatch` workflows that know nothing about their callers. lab.yml takes `units`
   (each: commit, cargo runs, files to collect, artifact name, cache key) and returns each run's log and exit
   status. Build, upstream's test, lint, a red tree's test and a timeout alone are all units, their arguments
   defined once in the lab beside the local commands that use the same lists (`lab.ci_step_unit`, `ci_cargo`).
   A check no wrapper covers yet gets a unit, not a local run. Try a workflow change from a `ci/*` branch first:
-  `GNDX_EMMYLUA_CI_REF=ci/<commit8> gndx emmylua …`. Upstream's own workflows stay disabled on the fork.
+  `GNDX_EMMYLUA_CI_REF=ci/<commit8> gndx emmylua …`. A NEW workflow file cannot be tried that way: GitHub dispatches
+  only a workflow the default branch already has, so its first run is from `main`.
+- `bisect.yml` runs a whole bisect on one runner (NEW's first-parent chain after OLD, each probe built
+  incrementally); the verdict is data (a `hit` or a `cpu_above` judge), never a script. A fixture dir goes up as one
+  input (≤ 60000 characters: reduce first) and is written on a tmpfs in path order, so commits that walk the
+  workspace unsorted read it as a sorted walk does; the report says when the runner could not. The artifact stays
+  in `~/.cache/gndx/emmylua-bisect/`. Upstream's own workflows stay disabled on the fork.
 - A commit on no fork branch is pushed to `ci/<commit8>` on `marek` without asking, and deleted when its run
   ends. A killed or timed-out command leaves its branch: `gndx emmylua ci prune --apply` deletes every `ci/*`
   branch, and refuses while a lab or corpus run is not completed. Every other fork branch, `marek-main-fixes`
