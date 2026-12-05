@@ -45,9 +45,10 @@ gate's light steps. Every heavy step has a wrapper that runs it remotely and giv
   a cold local build (`test`, `build`, `lint`, `install`, `upstream`) and names the remote command. `--cold`
   overrides it, only when Marek asks. Local cargo runs at `CPUWeight=idle` (`lab.BUILD_CPU_WEIGHT`), so it yields
   to his work. Run cargo only through the lab, never bare.
-- A check no wrapper covers yet gets one, not a local run. lab.yml's `cargo` step runs any cargo command on any
-  commit, one matrix job per unit (`ci_cargo` in neospector `myemmylabcli.lua`). Try a workflow change from a
-  `ci/*` branch first: `GNDX_EMMYLUA_CI_REF=ci/<commit8> gndx emmylua …`.
+- A check no wrapper covers yet gets one, not a local run. lab.yml runs any cargo commands on any commit as
+  units, one matrix job each: a new check is a new unit from the lab, not a new workflow (`lab.ci_step_unit`,
+  `ci_cargo` in neospector). Try a workflow change from a `ci/*` branch first:
+  `GNDX_EMMYLUA_CI_REF=ci/<commit8> gndx emmylua …`.
 
 ## The gated path (the only one; #1 links here)
 
@@ -122,8 +123,11 @@ Release builds, full test runs, lint and corpus runs go to GitHub's runners, not
   only on purpose), each with the lab's cap. CI runs compare with each other; against a local run,
   snacks.nvim differs (243 gitignored test-dep files exist only here; `corpus pin` names it).
 - The fork's `main` only hosts CI: upstream's main plus the `.github/workflows/lab.yml` and
-  `corpus.yml` commits (worktree `ci-host`), generic `workflow_dispatch` workflows. It knows nothing about its
-  callers, and no lab code lives in this repo. Upstream's own workflows stay disabled on the fork.
+  `corpus.yml` commits (worktree `ci-host`), generic `workflow_dispatch` workflows. lab.yml takes `units`
+  (each: commit, cargo runs, files to collect, artifact name, cache key) and returns each run's log and exit
+  status; build, upstream's test and lint are units like any other, so their arguments live once, in the lab,
+  beside the local commands that use the same lists. It knows nothing about its callers, and no lab code lives
+  in this repo. Upstream's own workflows stay disabled on the fork.
 - A commit on no fork branch is pushed to `ci/<commit8>` on `marek` without asking. Every other
   fork branch, `marek-main-fixes` included, is pushed by Marek.
 
