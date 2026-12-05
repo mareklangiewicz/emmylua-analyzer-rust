@@ -106,9 +106,10 @@ Commits that only touch `*.md` reuse the build of the commit under them, in `ci`
   `--exact`, `+dirty`); a `probe` fixture (flags, mapping a class, library form); mutation
   evidence (`mutant` writes the patch, `test --red-patch` runs it); a `resources/std` edit;
   timings; a crash, hang or blowup; an editor fix.
-- **Porting a fork fix upstream:** read `measuring.md` § Porting before the first git command. The
-  code moves by `git diff A^ B -- F | git apply -3`, one file at a time, into a fresh worktree off
-  `origin/main`, so conflict resolutions already made survive (#89).
+- A changed corpus line that may be run-to-run **noise** (record-field order, file order): fold it
+  with `corpus diff --noise=LABEL` (a `corpus repeat`, or a run and its reruns `LABEL-2`…) or show
+  each rerun's count with `--also=`, before calling it a change.
+- **Porting a fork fix upstream:** `gndx emmylua port A..B T`, then `measuring.md` § Porting.
 
 ## Building and testing
 

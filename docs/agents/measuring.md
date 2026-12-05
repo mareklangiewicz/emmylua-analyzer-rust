@@ -51,6 +51,9 @@ read the section for the path you are on.
   an undefined global, which is another mechanism. `--unless-bin` is the base of the corpus diff
   that added the line (for a merge, the pre-merge fork build), not upstream: reducing against
   upstream keeps the older fork behaviour too (#114: trouble and nui, against 2d2374fa).
+- A **false** hit reduces with `--keep=` on the declaration that makes it false (`---@class X`, its
+  `---@field`). `--unless-bin` alone lets the reduction drop it: the hit then turns true, and the base
+  stays silent on it too (`vim.bo` and `vim.wo[0]`, 2026-12-05, both rebuilt by hand).
 - A cause stays a hypothesis until its control goes green: the bug's own cell minus the suspected
   feature, nothing else changed. A control that varies another feature says nothing about the cause
   (#78 blamed the receiver of `M:f()`; its controls `M:g()` and `M.f()` changed the params and the
@@ -89,18 +92,16 @@ added 11 hits (snacks, plenary, sidekick, lspconfig, argparse);
 
 ## Porting a fork fix upstream
 
-- Move the code by diff, not by `cherry-pick`. `cherry-pick --abort` throws away conflict
-  resolutions already made (#89). From the main checkout:
-  `git fetch origin && git worktree add -b T ../emmylua-analyzer-rust-worktrees/T origin/main`,
-  then, in it, for the fork range A..B, one file at a time:
-  `git -C <fork worktree> diff A^ B -- F | git apply -3`. Leave out the fork-only paths
-  (`AGENTS.md`, `docs/agents/`). A conflicted file keeps its markers in place and the others stay
-  applied. Resolve it, `git add` it and go on: no step undoes another. A conflict that reports
-  "Resolved … using previous resolution" got rerere's cached resolution from a *fork merge*: it can
-  carry fork-only expectations into upstream's tests (229756fc's port flipped an upstream test to
-  the fork's codes). Diff each such file against `origin/main` before committing: only your lines
-  may differ. Starting over is
-  `git worktree remove --force` on T, and the fork commits are untouched. The first push is `git push -u marek T` (Layout in AGENTS.md).
+- Move the code with `gndx emmylua port A..B T` (or one commit), never `cherry-pick`:
+  `cherry-pick --abort` throws away conflict resolutions already made (#89). It creates worktree T off
+  a fetched `origin/main`, applies `git diff A^ B -- F | git apply -3` one file at a time (fork-only
+  paths left out) with rerere off, since rerere replays *fork merge* resolutions into upstream's files
+  (229756fc's port flipped an upstream test to the fork's codes). A conflicted file keeps its
+  markers and the others stay applied: resolve, `git add`, then `port A..B T --check`. It lists every
+  **stray**, a line of the port's diff against `origin/main` that the fork's patch lacks. Each stray
+  is a resolution or an adaptation the PR must justify. Starting over is
+  `git worktree remove --force` on T; the fork commits are untouched. The first push is
+  `git push -u marek T` (Layout in AGENTS.md).
 - Re-measure on upstream main (corpus diff with main as base, and every "before" test run against
   main's source: `test --red-at=MAIN:FILE`). Fork numbers do not carry over.
 - Before the PR goes ready, land the same rule on the fork and diff the fork corpus too. It covers
