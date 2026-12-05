@@ -1,0 +1,256 @@
+# Fork-only (mareklangiewicz/emmylua-analyzer-rust): find the first commit whose emmylua_check changes a verdict on a
+# fixture, on one GitHub runner, building each probe incrementally in the one checkout. Like lab.yml and corpus.yml
+# it knows nothing about its callers: a caller passes the ends, the fixture and the judge, finds its run by
+# `request` (last in the run name), and downloads the artifact `bisect-<request>`.
+#
+# The probed commits are NEW's first-parent chain after OLD (`git rev-list --first-parent OLD..NEW`), oldest
+# first. OLD and NEW are measured first and must get different verdicts; then a binary search finds the first
+# commit whose verdict is NEW's. Each probe: `cargo build --release -p emmylua_check`, then the checker on the
+# fixture in a transient systemd unit with `unit_properties` (a memory cap), under `timeout`.
+#
+# fixture (JSON), one of:
+#   {"files": {"lua/a.lua": "text", …}}               written under an empty directory, which is checked
+#   {"tree": {"url": …, "commit": …, "path"?: …}}     a git tree at a commit (and its submodules), as corpus.yml
+# judge (JSON), the verdict of one probe, one of:
+#   {"hit": {"code"?, "file"?, "line"?, "message"?}}  whether a reported diagnostic matches all given fields: code
+#                                                     equal, file the path from the fixture's root (or its tail
+#                                                     after a `/`), line 1-based, message containing the text
+#   {"cpu_above": S, "runs"?: N}                      whether the median user+system CPU of N runs (default 3) is
+#                                                     above S seconds; a run `timeout` stops counts as above
+# A run that crashes (no report, not a timeout) or a commit that does not build ends the bisect: its result names it.
+#
+# The artifact holds result.json ({old, new, fixture_in_path_order, verdicts: {old, new}, first?, subject?, error?,
+# steps}), steps.jsonl
+# (one line per probe: commit, subject, verdict, outcome, cpu_s, matched), and each probe's build log.
+#
+#   gh workflow run bisect.yml --repo mareklangiewicz/emmylua-analyzer-rust -f repository=… -f old=… -f new=… \
+#     -f fixture='{"files": …}' -f judge='{"hit": {"code": "inject-field"}}' -f what=… -f request=<id>
+
+name: Bisect
+run-name: "bisect ${{ inputs.what }} ${{ inputs.request }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: "owner/name holding OLD and NEW"
+        required: true
+      old:
+        description: "The older end (full commit)"
+        required: true
+      new:
+        description: "The newer end (full commit); the probes are its first-parent chain after OLD"
+        required: true
+      fixture:
+        description: 'JSON {"files": {path: text}} or {"tree": {"url", "commit", "path"?}}'
+        required: true
+      judge:
+        description: 'JSON {"hit": {"code"?, "file"?, "line"?, "message"?}} or {"cpu_above": S, "runs"?: N}'
+        required: true
+      config:
+        description: "The checker's config (JSON text)"
+        default: "{}"
+      timeout_s:
+        description: "Seconds before `timeout` stops one run of the checker"
+        default: "120"
+      unit_properties:
+        description: "Space-separated systemd properties for each run's unit"
+        default: "MemoryMax=3221225472 MemorySwapMax=0"
+      what:
+        description: "What the run looks for, for its name"
+      request:
+        description: "Any id of the caller's, last in the run name so it can find this run"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  bisect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repository }}
+          ref: ${{ inputs.new }}
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Fixture
+        env:
+          FIXTURE: ${{ inputs.fixture }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/fixture"
+          if jq -e 'has("files")' <<<"$FIXTURE" > /dev/null; then
+            # Each key a relative path inside the fixture: no absolute path, no `..` segment.
+            jq -e '.files | type == "object" and (keys | all(test("^/|(^|/)\\.\\.(/|$)") | not))' <<<"$FIXTURE" > /dev/null
+            # A commit that walks the workspace unsorted loads files in directory-listing order, which on a disk
+            # differs between runners: the fixture goes on a tmpfs, which lists entries by creation (newest first
+            # on some kernels, oldest first on others: tried here), created so that the listing is path order
+            # (name order per directory, as a sorted walk), whatever the commit does.
+            dir=/dev/shm/bisect-fixture
+            mkdir -p "$dir/.order"
+            touch "$dir/.order/a" "$dir/.order/b"
+            first=$(ls -f "$dir/.order" | grep -v '^\.' | head -n 1)
+            rm -r -- "${dir:?}/.order"
+            order='sort_by(split("/"))'
+            [ "$first" = b ] && order="$order | reverse"
+            mapfile -t rels < <(jq -r ".files | keys | $order | .[]" <<<"$FIXTURE")
+            for rel in "${rels[@]}"; do
+              mkdir -p "$(dirname "$dir/$rel")"
+              jq -j --arg k "$rel" '.files[$k]' <<<"$FIXTURE" > "$dir/$rel"
+            done
+            # The files as an unsorted walk meets them: pre-order, each directory in its listing order (not `find`'s).
+            listed=$(python3 -I -c '
+          import os, sys
+          def walk(d, rel):
+              for e in os.scandir(d):
+                  r = rel + e.name
+                  if e.is_dir(follow_symlinks=False):
+                      walk(e.path, r + "/")
+                  else:
+                      print(r)
+          walk(sys.argv[1], "")' "$dir")
+            sorted=$(jq -r '.files | keys | sort_by(split("/")) | .[]' <<<"$FIXTURE")
+            if [ "$listed" = "$sorted" ]; then path_order=true; else path_order=false; fi
+            echo "fixture: tmpfs lists $([ "$first" = b ] && echo newest || echo oldest) first; in path order: $path_order"
+            echo "FIXTURE_PATH_ORDER=$path_order" >> "$GITHUB_ENV"
+            root="$dir"
+          else
+            mkdir -p "$dir"
+            url=$(jq -er .tree.url <<<"$FIXTURE")
+            commit=$(jq -er .tree.commit <<<"$FIXTURE")
+            sub=$(jq -r '.tree.path // ""' <<<"$FIXTURE")
+            git init -q "$dir"
+            git -C "$dir" fetch -q --depth 1 "$url" "$commit"
+            git -C "$dir" checkout -q FETCH_HEAD
+            git -C "$dir" submodule update -q --init --recursive --depth 1
+            root="$dir${sub:+/$sub}"
+          fi
+          echo "ROOT=$root" >> "$GITHUB_ENV"
+          find "$root" -name '*.lua' | wc -l | xargs echo "fixture: Lua files:"
+      - name: Bisect
+        env:
+          OLD: ${{ inputs.old }}
+          NEW: ${{ inputs.new }}
+          JUDGE: ${{ inputs.judge }}
+          CONFIG: ${{ inputs.config }}
+          TIMEOUT_S: ${{ inputs.timeout_s }}
+          PROPS: ${{ inputs.unit_properties }}
+        run: |
+          set -uo pipefail
+          [ -x /usr/bin/time ] || sudo apt-get install -y -qq time > /dev/null
+          mkdir -p out
+          printf '%s' "$CONFIG" > "$RUNNER_TEMP/config.json"
+          props=()
+          for p in $PROPS; do props+=(-p "$p"); done
+          if jq -e 'has("hit")' <<<"$JUDGE" > /dev/null; then
+            kind=hit runs=1
+          elif jq -e '.cpu_above | type == "number"' <<<"$JUDGE" > /dev/null; then
+            kind=cpu runs=$(jq -r '.runs // 3' <<<"$JUDGE")
+          else
+            echo "judge: neither hit nor cpu_above: $JUDGE" >&2
+            exit 2
+          fi
+          # Records the outcome of the bisect and stops: result.json is the artifact's verdict, not the job's status.
+          finish() { # $1 first (or ""), $2 error (or "")
+            jq -s --arg old "$OLD" --arg new "$NEW" --arg first "$1" --arg error "$2" \
+              --arg vo "${verdict_old:-}" --arg vn "${verdict_new:-}" --arg po "${FIXTURE_PATH_ORDER:-}" \
+              '{old: $old, new: $new, fixture_in_path_order: ($po | if . == "" then null else . == "true" end), verdicts: {old: ($vo | if . == "" then null else . == "true" end),
+                new: ($vn | if . == "" then null else . == "true" end)},
+                first: (if $first == "" then null else $first end),
+                subject: (if $first == "" then null else (map(select(.commit == $first)) | .[0].subject) end),
+                error: (if $error == "" then null else $error end), steps: .}' out/steps.jsonl > out/result.json
+            cat out/result.json
+            exit 0
+          }
+          touch out/steps.jsonl
+          # Probes commit $1: prints true or false, appends its line to steps.jsonl; returns 1 when it has no verdict.
+          probe() {
+            local c=$1 rc i outcome="finished" matched=0 verdict cpus=()
+            git checkout -q --detach "$c"
+            local subject
+            subject=$(git log -1 --format=%s)
+            if ! cargo build --release -p emmylua_check > "out/build-${c:0:10}.log" 2>&1; then
+              tail -n 30 "out/build-${c:0:10}.log" >&2
+              jq -nc --arg c "$c" --arg s "$subject" '{commit: $c, subject: $s, verdict: null, outcome: "build failed"}' \
+                >> out/steps.jsonl
+              return 1
+            fi
+            for ((i = 0; i < runs; i++)); do
+              rm -f "$RUNNER_TEMP/report.json" "$RUNNER_TEMP/time.txt"
+              rc=0
+              sudo systemd-run --wait --collect --pipe --quiet --uid="$(id -u)" --gid="$(id -g)" \
+                --unit="bisect-$RANDOM" --working-directory="$PWD" "${props[@]}" -- \
+                /usr/bin/time -f '%U %S' -o "$RUNNER_TEMP/time.txt" \
+                /usr/bin/timeout "$TIMEOUT_S" "$PWD/target/release/emmylua_check" "$ROOT" \
+                -c "$RUNNER_TEMP/config.json" -f json --output "$RUNNER_TEMP/report.json" \
+                < /dev/null > "$RUNNER_TEMP/run.txt" 2>&1 || rc=$?
+              if grep -q 'status 124$' "$RUNNER_TEMP/time.txt" 2> /dev/null; then
+                outcome="timeout"
+                break
+              fi
+              if [ ! -s "$RUNNER_TEMP/report.json" ]; then
+                outcome="crash"
+                tail -n 20 "$RUNNER_TEMP/run.txt" >&2
+                break
+              fi
+              cpus+=("$(tail -n 1 "$RUNNER_TEMP/time.txt" | awk '{print $1 + $2}')")
+            done
+            # A crash has no verdict; nor has a timeout under the hit judge (no report to read).
+            if [ "$outcome" = "crash" ] || { [ "$outcome" = "timeout" ] && [ "$kind" = hit ]; }; then
+              jq -nc --arg c "$c" --arg s "$subject" --arg o "$outcome" --arg rc "$rc" \
+                '{commit: $c, subject: $s, verdict: null, outcome: $o, exit: ($rc | tonumber)}' >> out/steps.jsonl
+              return 1
+            fi
+            if [ "$kind" = hit ]; then
+              matched=$(jq --argjson j "$JUDGE" --arg root "$ROOT/" '
+                [.[] | (.file | ltrimstr($root)) as $f | .diagnostics[]
+                 | select(($j.hit.code == null or .code == $j.hit.code)
+                   and ($j.hit.file == null or $f == $j.hit.file or ($f | endswith("/" + $j.hit.file)))
+                   and ($j.hit.line == null or .range.start.line + 1 == $j.hit.line)
+                   and ($j.hit.message == null or (.message | contains($j.hit.message))))] | length' \
+                "$RUNNER_TEMP/report.json")
+              verdict=$([ "$matched" -gt 0 ] && echo true || echo false)
+            elif [ "$outcome" = "timeout" ]; then
+              verdict=true
+            else
+              verdict=$(printf '%s\n' "${cpus[@]}" | sort -g |
+                awk -v above="$(jq -r .cpu_above <<<"$JUDGE")" '{x[NR] = $1} END {
+                  m = NR % 2 ? x[(NR + 1) / 2] : (x[NR / 2] + x[NR / 2 + 1]) / 2; print (m > above ? "true" : "false") }')
+            fi
+            jq -nc --arg c "$c" --arg s "$subject" --arg v "$verdict" --arg o "$outcome" --argjson m "$matched" \
+              --arg cpu "${cpus[*]:-}" \
+              '{commit: $c, subject: $s, verdict: ($v == "true"), outcome: $o, matched: $m,
+                cpu_s: ($cpu | split(" ") | map(select(. != "") | tonumber))}' >> out/steps.jsonl
+            echo "probe ${c:0:10} $verdict ($outcome, matched $matched, cpu ${cpus[*]:-}) $subject" >&2
+            echo "$verdict"
+          }
+          mapfile -t commits < <(git rev-list --first-parent --reverse "$OLD..$NEW")
+          [ "${#commits[@]}" -gt 0 ] || finish "" "no commits after OLD on NEW's first-parent chain"
+          [ "${commits[-1]}" = "$NEW" ] || finish "" "NEW is not the tip of its own first-parent chain"
+          echo "bisect: ${#commits[@]} commit(s) after OLD on NEW's first-parent chain, judge $kind"
+          verdict_old=$(probe "$OLD") || finish "" "OLD has no verdict (it did not build, or the checker crashed)"
+          verdict_new=$(probe "$NEW") || finish "" "NEW has no verdict (it did not build, or the checker crashed)"
+          [ "$verdict_old" != "$verdict_new" ] || finish "" "OLD and NEW get the same verdict ($verdict_old)"
+          lo=-1 hi=$((${#commits[@]} - 1)) # commits[hi] has NEW's verdict; commits[lo] OLD's (-1 = OLD itself)
+          while [ $((hi - lo)) -gt 1 ]; do
+            mid=$(((lo + hi) / 2))
+            v=$(probe "${commits[$mid]}") || finish "" "${commits[$mid]} has no verdict (it did not build, or the checker crashed)"
+            if [ "$v" = "$verdict_new" ]; then hi=$mid; else lo=$mid; fi
+          done
+          finish "${commits[$hi]}" ""
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bisect-${{ inputs.request }}
+          path: out/
+          retention-days: 14
+          if-no-files-found: error
