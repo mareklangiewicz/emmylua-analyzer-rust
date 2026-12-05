@@ -22,9 +22,37 @@ start at pinned issue #1. Commands: `gndx emmylua --help`, `gndx builds emmylua 
 - **Upstream is Marek's call.** Prepare locally; upstream PRs open as drafts. Mention upstream in
   this tracker as plain text ("upstream #1364").
 
+## Remote first: this machine is Marek's
+
+Marek uses this machine while agents work, so cargo builds, test runs, lint and corpus runs go to GitHub's
+runners. Here an agent dispatches, waits, downloads and reads; it edits, and runs `probe`, `reduce`, `stack` and the
+gate's light steps. Every heavy step has a wrapper that runs it remotely and gives the same verdict:
+
+| Need | Command (runs on GitHub) |
+|---|---|
+| a test, red then green | `gndx emmylua test WT --ci --filter=… [--red-at=… / --red-revert=… / --red-patch=…]` |
+| build, whole tests, lint of a commit | `gndx emmylua ci WT [--steps=build,test,lint]` |
+| judge a fork change | `gndx emmylua judge` |
+| install a build | `gndx builds emmylua install --ci --with-gate` |
+| upstream main's build | `gndx builds emmylua upstream --fetch --ci` |
+| a corpus run | `gndx emmylua corpus run LABEL BIN --ci` |
+
+- `test --ci` runs the worktree as it is: uncommitted work goes up as a snapshot commit on `ci/<commit8>`, and the
+  red tree runs beside it in a parallel job. A fresh worktree costs nothing with `--ci`, so checking many PR
+  branches is one `test --ci` per branch, started together. Without `--ci` a fresh worktree is a cold build:
+  ~5 CPU-min and 2.3 GB each. On 2026-12-05, twelve of them in a row spun the fan overnight.
+- Local cargo is the exception: the edit-compile-test loop in a worktree that has already built. The lab refuses
+  a cold local build (`test`, `build`, `lint`, `install`, `upstream`) and names the remote command. `--cold`
+  overrides it, only when Marek asks. Local cargo runs at `CPUWeight=idle` (`lab.BUILD_CPU_WEIGHT`), so it yields
+  to his work. Run cargo only through the lab, never bare.
+- A check no wrapper covers yet gets one, not a local run. lab.yml's `cargo` step runs any cargo command on any
+  commit, one matrix job per unit (`ci_cargo` in neospector `myemmylabcli.lua`). Try a workflow change from a
+  `ci/*` branch first: `GNDX_EMMYLUA_CI_REF=ci/<commit8> gndx emmylua …`.
+
 ## The gated path (the only one; #1 links here)
 
-1. Narrow loop, locally: a red test first, then `gndx emmylua test --filter=…`; `probe`, `reduce`.
+1. Narrow loop: a red test first, then `gndx emmylua test --filter=…` (locally only in a worktree that has
+   built, else `--ci`); `probe`, `reduce`.
 2. Commit (`*.md` may stay uncommitted: CI builds commits, and only code must be committed).
 3. `gndx emmylua judge`: one CI round (build, test, lint), one CI corpus run of that build, and the diff
    against #1's base set, tagged against upstream and 0.25.1. PASS = no added hit upstream lacks. A FAIL
@@ -82,11 +110,10 @@ Commits that only touch `*.md` reuse the build of the commit under them, in `ci`
 - Keep a current upstream main build: `gndx builds emmylua upstream --fetch --ci` whenever
   origin/main moves. Its worktree `upstream-main` stays put.
 
-## Heavy work runs on GitHub
+## How the remote pieces fit
 
 Release builds, full test runs, lint and corpus runs go to GitHub's runners, not this machine
-(Marek, 2026-12-04). Locally: targeted tests while fixing, `probe`, `reduce`, and the gate's light
-steps. `judge` chains the pieces; each also runs alone:
+(Marek, 2026-12-04; see "Remote first"). `judge` chains the pieces; each also runs alone:
 
 - `gndx emmylua ci` is one round (build, test, lint); `gndx builds emmylua install --ci` and
   `upstream --ci` take CI's build. A CI lint counts as `lint`.
