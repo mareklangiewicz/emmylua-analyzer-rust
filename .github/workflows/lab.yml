@@ -30,12 +30,8 @@ on:
         required: true
       what:
         description: "What the run does, for its name"
-        default: ""
-        required: false
       request:
         description: "Any id of the caller's, last in the run name so it can find this run"
-        default: ""
-        required: false
 
 permissions:
   contents: read
@@ -62,7 +58,7 @@ jobs:
         run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: ${{ matrix.unit.components || '' }}
+          components: ${{ matrix.unit.components }}
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ${{ matrix.unit.cache || 'test' }}
@@ -74,17 +70,17 @@ jobs:
         run: |
           mkdir out
           n=$(jq '.runs | length' <<<"$UNIT")
+          exits=()
           for ((i = 0; i < n; i++)); do
-            # The args as one shell-quoted word each (jq's @sh), never word-split or expanded.
-            eval "set -- $(jq -r ".runs[$i] | @sh" <<<"$UNIT")"
-            echo "::group::cargo $*"
-            set +e
-            cargo "$@" > "out/log-$i.txt" 2>&1
-            echo $? > "out/exit-$i"
-            set -e
+            mapfile -t args < <(jq -r ".runs[$i][]" <<<"$UNIT") # one arg per line, never word-split or expanded
+            echo "::group::cargo ${args[*]}"
+            rc=0
+            cargo "${args[@]}" > "out/log-$i.txt" 2>&1 || rc=$?
+            echo "$rc" > "out/exit-$i"
+            exits+=("$rc")
             tail -n 60 "out/log-$i.txt"
             echo "::endgroup::"
-            echo "cargo $* -> exit $(cat "out/exit-$i")"
+            echo "cargo ${args[*]} -> exit $rc"
           done
           names=()
           while IFS= read -r f; do
@@ -94,11 +90,10 @@ jobs:
             fi
           done < <(jq -r '(.collect // [])[]' <<<"$UNIT")
           if [ ${#names[@]} -gt 0 ]; then (cd out && sha256sum "${names[@]}" > SHA256SUMS && cat SHA256SUMS); fi
-          exits=$(for ((i = 0; i < n; i++)); do cat "out/exit-$i"; done | jq -s .)
           jq -n --argjson unit "$UNIT" --arg commit "$COMMIT" --arg rustc "$(rustc --version)" \
-            --arg clippy "$(cargo clippy --version 2>/dev/null || true)" --arg run "$RUN" --argjson exits "$exits" \
+            --arg clippy "$(cargo clippy --version 2>/dev/null || true)" --arg run "$RUN" \
             '{id: $unit.id, repository: $unit.repository, ref: $unit.ref, commit: $commit, rustc: $rustc,
-              clippy: $clippy, run: $run, exits: $exits}' > out/unit.json
+              clippy: $clippy, run: $run, exits: ($ARGS.positional | map(tonumber))}' --args "${exits[@]}" > out/unit.json
           cat out/unit.json
       - uses: actions/upload-artifact@v4
         with:
