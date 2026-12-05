@@ -9,13 +9,17 @@
 #    "collect": ["target/release/emmylua_check"],   optional: files copied into the artifact, with SHA256SUMS
 #    "artifact": "emmylua-<sha>",                   optional: the artifact's name (default cargo-<request>-<id>)
 #    "cache": "release",                            optional: the rust-cache key (default test)
-#    "components": "clippy, rustfmt"}               optional: rustup components
+#    "components": "clippy, rustfmt",               optional: rustup components
+#    "retention": 3}                                optional: days the artifact is kept (default 14)
 #
 # Each run is `cargo ARGS`, in order, whatever the one before returned. The artifact holds, per run i,
 # log-<i>.txt (stdout and stderr, no colour) and exit-<i> (cargo's status), the collected files, and unit.json
 # (id, repository, ref, commit, rustc, clippy, run, exits). The job passes whatever cargo returns: the verdict is the
 # caller's, from the logs. A build, upstream's whole test, upstream's lint, a red tree's filtered test and a
 # timed-out test alone are all units: a new check needs no new workflow.
+#
+# Only a run dispatched on main saves the rust-cache: GitHub scopes a cache to its branch, and main cannot read
+# one saved on a ci/* branch, so a workflow change tried there reads main's cache and saves nothing.
 #
 #   gh workflow run lab.yml --repo mareklangiewicz/emmylua-analyzer-rust -f units='[…]' -f what=… -f request=<id>
 
@@ -26,7 +30,7 @@ on:
   workflow_dispatch:
     inputs:
       units:
-        description: 'JSON [{"id", "repository", "ref", "runs": [[cargo args]], "collect"?, "artifact"?, "cache"?, "components"?}]'
+        description: 'JSON [{"id", "repository", "ref", "runs": [[cargo args]], "collect"?, "artifact"?, "cache"?, "components"?, "retention"?}]'
         required: true
       what:
         description: "What the run does, for its name"
@@ -62,6 +66,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ${{ matrix.unit.cache || 'test' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: cargo
         env:
           UNIT: ${{ toJSON(matrix.unit) }}
@@ -99,5 +104,5 @@ jobs:
         with:
           name: ${{ matrix.unit.artifact || format('cargo-{0}-{1}', inputs.request, matrix.unit.id) }}
           path: out/
-          retention-days: 14
+          retention-days: ${{ matrix.unit.retention || 14 }}
           if-no-files-found: error
