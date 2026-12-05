@@ -108,8 +108,12 @@ added 11 hits (snacks, plenary, sidekick, lspconfig, argparse);
   --red-at=origin/main`, which puts back each source file the branch changed; `:FILE,…` narrows it),
   and the corpus with `gndx emmylua judge --onto=origin/main BRANCH…` (several branches: a stack,
   merged in order). It lists only the added lines no reference has (`corpus diff --new-only`: not
-  0.25.1's, not the fork gate base's). Fork numbers do not carry over. `gndx emmylua prs` prints
-  #14's table from GitHub and the local corpus runs.
+  0.25.1's, not the fork gate base's). Fork numbers do not carry over. Main's own runs differ by
+  ~60 record-order lines (#59 is fork-only): before reading a FAIL, rerun main
+  (`corpus run ci-<main8>-<MMDD>-2 <its CI build> --ci`, and `-3`) and pass `--noise=ci-<main8>-<MMDD>`.
+  Two runs were not enough on 2026-12-05 (1473: 3 lines left with two, 0 with three).
+  `gndx emmylua prs` prints #14's table from GitHub and the local corpus runs, a judged merge's run
+  for each head it merged (`onto.json`); `--write` puts it in #14 between its `tracker:prs` markers.
 - Before the PR goes ready, land the same rule on the fork and diff the fork corpus too. It covers
   the trees main crashes or blows up on (tuis, neotest, bufferline, async.nvim, neovim-runtime), so
   upstream's diff is blind there: 1447 went ready with a rule the fork corpus then changed twice
