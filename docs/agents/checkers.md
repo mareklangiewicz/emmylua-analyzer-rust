@@ -110,7 +110,7 @@ while local reruns agree. A member with several same-key entries is read first-m
 order (`member_info`; for a module, `semantic_db/query.rs` `merge_canonical_members`), and file ids
 follow the load order. The usual trigger is a test's mock beside the annotated definition
 (`util.system = function(cb) end` next to `function M.system`): when the mock wins, a callback loses
-its param types. Measurements: #113, #17.
+its param types. Measurements: #113.
 
 - **Load order is the path order.** `vfs/loader.rs` sorts the workspace walk by file name
   (5fb08c9a), so a flip now follows a path: reproduce it by moving a file to a path that sorts
