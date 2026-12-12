@@ -18,6 +18,7 @@
 #   {"cpu_above": S, "runs"?: N}                      whether the median user+system CPU of N runs (default 3) is
 #                                                     above S seconds; a run `timeout` stops counts as above
 # A run that crashes (no report, not a timeout) or a commit that does not build ends the bisect: its result names it.
+# Under the hit judge a timeout ends it too: a stopped run leaves no report to read.
 #
 # The artifact holds result.json ({old, new, fixture_in_path_order, verdicts: {old, new}, first?, subject?, error?,
 # steps}), steps.jsonl
