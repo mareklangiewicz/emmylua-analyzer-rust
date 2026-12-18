@@ -480,3 +480,43 @@ fn test_optional_param_before_required_does_not_lower_the_minimum() {
         );
     }
 }
+
+/// The prefix spelling `...T` declares any number of values, as `T...` does (#118).
+#[test]
+fn test_prefix_variadic_type_takes_any_count() {
+    for (doc, returned, extra) in [
+        ("---@return ...any", "1, 2, 3", 0),
+        ("---@return any ...", "1, 2, 3", 0),
+        ("---@return ...integer", "1, 2", 0),
+        ("---@return ...integer[]", "{ 1 }, { 2 }", 0),
+        ("---@return string, ...any", "'', 1, 2", 0),
+        ("---@type fun(): ...any", "1, 2", 0),
+        ("---@type fun(): string, ...any", "'', 1, 2", 0),
+        ("---@type fun(): (...any)", "1, 2", 0),
+        // Controls: one declared value.
+        ("---@return any", "1, 2", 1),
+        ("---@type fun(): any", "1, 2", 1),
+    ] {
+        let source = format!("{doc}\nlocal f = function() return {returned} end\nreturn f");
+        let diagnostics = check_source(&source);
+        assert_eq!(
+            count_by_code(&diagnostics, DiagnosticCode::RedundantReturnValue),
+            extra,
+            "{doc}: {diagnostics:?}"
+        );
+    }
+
+    for (param, extra) in [
+        ("x: ...integer", 0),
+        ("x: integer...", 0),
+        ("x: integer", 1),
+    ] {
+        let source = format!("---@param g fun({param})\nlocal function f(g) g(1, 2) end\nreturn f");
+        let diagnostics = check_source(&source);
+        assert_eq!(
+            count_by_code(&diagnostics, DiagnosticCode::RedundantParameter),
+            extra,
+            "{param}: {diagnostics:?}"
+        );
+    }
+}

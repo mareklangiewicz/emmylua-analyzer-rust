@@ -509,7 +509,13 @@ fn parse_fun_return_list(p: &mut LuaDocParser) -> DocParseResult {
 fn parse_fun_return_type(p: &mut LuaDocParser) -> DocParseResult {
     let m = p.mark(LuaSyntaxKind::DocNamedReturnType);
     if p.current_token() == LuaTokenKind::TkDots {
-        p.bump();
+        // `fun(): ...` has no type; `fun(): ...any` is a pack of `any`.
+        let pack = p.mark(LuaSyntaxKind::TypeVariadic);
+        if bump_dots_before_type(p) && parse_type(p)?.kind != LuaSyntaxKind::TypeVariadic {
+            pack.complete(p);
+        } else {
+            pack.undo(p);
+        }
         return Ok(m.complete(p));
     }
 
@@ -576,13 +582,37 @@ fn parse_string_template_type(p: &mut LuaDocParser) -> DocParseResult {
     Ok(m.complete(p))
 }
 
-// just compact luals, trivia type
-// ...<name type>
+// ...<type>, the prefix spelling of `<type>...`
 fn parse_vararg_type(p: &mut LuaDocParser) -> DocParseResult {
-    let m = p.mark(LuaSyntaxKind::TypeName);
-    p.bump();
-    parse_name_type(p)?;
+    let mut m = p.mark(LuaSyntaxKind::TypeVariadic);
+    if bump_dots_before_type(p) {
+        let cm = parse_type(p)?;
+        if cm.kind == LuaSyntaxKind::TypeVariadic {
+            // `...T...` is still one pack of `T`.
+            m.undo(p);
+            return Ok(cm);
+        }
+    } else {
+        // `... <text>`: a bare `...` with a description, not a pack of `<text>`.
+        m.set_kind(p, LuaSyntaxKind::TypeName);
+        parse_name_type(p)?;
+    }
     Ok(m.complete(p))
+}
+
+/// Consume `...`; whether a type is written directly against it.
+fn bump_dots_before_type(p: &mut LuaDocParser) -> bool {
+    let dots_end = p.current_token_range().end_offset();
+    p.bump();
+    p.current_token_range().start_offset == dots_end
+        && matches!(
+            p.current_token(),
+            LuaTokenKind::TkName
+                | LuaTokenKind::TkLeftParen
+                | LuaTokenKind::TkLeftBrace
+                | LuaTokenKind::TkLeftBracket
+                | LuaTokenKind::TkStringTemplateType
+        )
 }
 
 // <type>[]

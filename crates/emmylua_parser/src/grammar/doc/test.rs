@@ -3821,4 +3821,63 @@ Syntax(Chunk)@0..47
 
         assert!(errors.is_empty());
     }
+
+    // #118: the prefix spelling `...T` is the same pack as `T...`.
+    #[test]
+    fn test_prefix_variadic_type() {
+        let code = r#"
+        ---@type ...T
+        "#;
+        let result = r#"
+Syntax(Chunk)@0..31
+  Syntax(Block)@0..31
+    Token(TkEndOfLine)@0..1 "\n"
+    Token(TkWhitespace)@1..9 "        "
+    Syntax(Comment)@9..22
+      Token(TkDocStart)@9..13 "---@"
+      Syntax(DocTagType)@13..22
+        Token(TkTagType)@13..17 "type"
+        Token(TkWhitespace)@17..18 " "
+        Syntax(TypeVariadic)@18..22
+          Token(TkDots)@18..21 "..."
+          Syntax(TypeName)@21..22
+            Token(TkName)@21..22 "T"
+    Token(TkEndOfLine)@22..23 "\n"
+    Token(TkWhitespace)@23..31 "        "
+        "#;
+
+        assert_ast_eq!(code, result);
+    }
+
+    // How many packs each spelling parses to, and whether it parses cleanly.
+    #[test]
+    fn test_prefix_variadic_spellings() {
+        for (doc, packs) in [
+            ("---@type ...T", 1),
+            ("---@type ...T[]", 1),
+            ("---@type ...T?", 1),
+            ("---@type ...T...", 1),
+            ("---@type ...(A|B)", 1),
+            ("---@type fun(): ...T", 1),
+            ("---@type fun(): (A, ...T)", 1),
+            ("---@type fun(): ...T...", 1),
+            // A bare `...`, with or without a description.
+            ("---@type fun(): ...", 0),
+            ("---@type fun(): ... some text", 0),
+            ("---@return ... some text", 0),
+        ] {
+            let tree = LuaParser::parse(doc, ParserConfig::default());
+            assert!(
+                tree.get_errors().is_empty(),
+                "{doc}: {:?}",
+                tree.get_errors()
+            );
+            let found = tree
+                .get_red_root()
+                .descendants()
+                .filter(|node| node.kind() == LuaSyntaxKind::TypeVariadic.into())
+                .count();
+            assert_eq!(found, packs, "{doc}");
+        }
+    }
 }
