@@ -136,7 +136,8 @@ unexpired build artifact are reused, a failure runs again. When a CI download fa
 
 ## Merging upstream
 
-`gndx emmylua sync plan` is the routine. When upstream rewrites a file the fork patched lightly: take
+`gndx emmylua sync plan` is the routine. When upstream rewrites a type, read its new definition and our diff to that
+file before the conflict hunks, one file at a time. When upstream rewrites a file the fork patched lightly: take
 upstream's file whole (`git checkout --theirs`), then replay each fork-only commit touching it,
 oldest first (`git show C -- FILE | git apply -3`), led by the fork's failing tests. When the fork's
 side of the file is the larger one (`flow.rs`, `vm.rs`), resolve hunk by hunk with

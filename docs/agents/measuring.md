@@ -28,7 +28,7 @@ read the section for the path you are on.
   config, trees and timeout. A noise set of runs under other timeouts is refused: a gate run (30 s)
   and `corpus run --ci` reruns (120 s) differ on mason by timeout vs refusal, not by noise.
 - A scratch run goes with `corpus drop LABEL… --apply` (a plan without it); it refuses `gate-*` runs
-  and #1's base set.
+  and the base set (`gndx emmylua corpus bases`).
 - Every corpus run keeps its binary at `~/.cache/gndx/emmylua-corpus/<LABEL>/emmylua_check`: probe
   an older rule with `--bin=` on that copy instead of rebuilding it.
 
