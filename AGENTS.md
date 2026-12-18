@@ -76,10 +76,11 @@ same verdict as a local run:
    built, else `--ci`); `probe`, `reduce`.
 2. Commit (`*.md` may stay uncommitted: CI builds commits, and only code must be committed).
 3. `gndx emmylua judge`: one CI round (build, test, lint), one CI corpus run of that build, and the diff
-   against #1's base set, tagged against upstream and 0.25.1. PASS = no added hit upstream lacks. A FAIL
+   against the corpus base set (`gndx emmylua corpus bases`), tagged against upstream and 0.25.1. PASS = no added hit upstream lacks. A FAIL
    lists the added lines: reduce each one, fix, back to 1.
 4. `gndx builds emmylua install --ci --with-gate`, then `gndx gate all` and `gndx nvim dev check emmylua`
-   on the Lua repos, then `gndx emmylua tracker state --write`. Agents run these without asking.
+   on the Lua repos. Agents run these without asking. After an upstream merge, move the corpus base set
+   to the new runs: `gndx emmylua corpus bases --set=…`.
 5. Push `marek-main-fixes`: Marek's call.
 
 Commits that only touch `*.md` reuse the build of the commit under them, in `ci`, `install --ci` and
