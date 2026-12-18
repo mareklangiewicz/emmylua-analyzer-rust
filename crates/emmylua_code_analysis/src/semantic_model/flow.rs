@@ -1291,7 +1291,9 @@ pub(super) fn type_of_expr_at_node(
                     ) && let Some(prefix_member_ty) = model.member_type(&prefix_ty, &key)
                         && !matches!(prefix_member_ty, LuaType::Unknown)
                     {
-                        let ty = if prefix_member_ty.is_nullable()
+                        let ty = if has_length_beyond(&prefix_member_ty, &member_ty) {
+                            member_ty
+                        } else if prefix_member_ty.is_nullable()
                             && !member_ty.is_nullable()
                             && member_type_more_specific(model, &member_ty, &prefix_member_ty)
                         {
@@ -1953,69 +1955,40 @@ fn array_index_with_known_len(
     offset: TextSize,
     loop_index: bool,
 ) -> Option<LuaType> {
-    let prefix = index_expr.get_prefix_expr()?;
-    let LuaExpr::NameExpr(name_expr) = &prefix else {
-        // `for i = 1, #t.list do t.list[i]`: the same bound on a field path.
-        if loop_index {
-            return match model.type_of_expr_at(prefix.get_syntax_id(), offset) {
-                LuaType::Array(array) => Some(array.get_base().clone()),
-                LuaType::Union(union) => union.into_vec().into_iter().find_map(|ty| match ty {
-                    LuaType::Array(array) => Some(array.get_base().clone()),
-                    _ => None,
-                }),
-                _ => None,
-            };
-        }
-        return None;
+    // `None`: a loop variable, guaranteed to be in `1..#arr` inside the loop body.
+    let index = match index_expr.get_index_key()? {
+        emmylua_parser::LuaIndexKey::Expr(_) if loop_index => None,
+        emmylua_parser::LuaIndexKey::Integer(num) => match num.get_number_value() {
+            emmylua_parser::NumberResult::Int(i) => Some(i),
+            emmylua_parser::NumberResult::Uint(i) => Some(i as i64),
+            _ => return None,
+        },
+        emmylua_parser::LuaIndexKey::Idx(i) => Some(i as i64),
+        _ => return None,
     };
-    let decl = model.resolve_name(name_expr.get_position())?;
-    let decl_ty = model.type_of_decl_at(&decl, offset);
-    let components: Vec<LuaType> = match decl_ty {
+    let prefix = index_expr.get_prefix_expr()?;
+    let prefix_ty = match &prefix {
+        LuaExpr::NameExpr(name_expr) => {
+            let decl = model.resolve_name(name_expr.get_position())?;
+            model.type_of_decl_at(&decl, offset)
+        }
+        _ => model.type_of_expr_at(prefix.get_syntax_id(), offset),
+    };
+    let components = match prefix_ty {
         LuaType::Union(union) => union.into_vec(),
         other => vec![other],
     };
-
-    let index_key = index_expr.get_index_key()?;
-    match index_key {
-        emmylua_parser::LuaIndexKey::Expr(_) => {
-            // Inside a numeric for loop body, `i` is guaranteed to be in `1..#arr`.
-            if loop_index {
-                for component in &components {
-                    if let LuaType::Array(array) = component {
-                        return Some(array.get_base().clone());
-                    }
-                }
+    // Each array the prefix may hold has to have the element.
+    let mut bases = Vec::new();
+    for component in &components {
+        if let LuaType::Array(array) = component {
+            if index.is_some_and(|index| !array_index_in_known_range(index, array.get_len())) {
+                return None;
             }
-            None
+            bases.push(array.get_base().clone());
         }
-        emmylua_parser::LuaIndexKey::Integer(num) => {
-            let index = match num.get_number_value() {
-                emmylua_parser::NumberResult::Int(i) => i,
-                emmylua_parser::NumberResult::Uint(i) => i as i64,
-                _ => return None,
-            };
-            for component in &components {
-                if let LuaType::Array(array) = component
-                    && array_index_in_known_range(index, array.get_len())
-                {
-                    return Some(array.get_base().clone());
-                }
-            }
-            None
-        }
-        emmylua_parser::LuaIndexKey::Idx(i) => {
-            let index = i as i64;
-            for component in &components {
-                if let LuaType::Array(array) = component
-                    && array_index_in_known_range(index, array.get_len())
-                {
-                    return Some(array.get_base().clone());
-                }
-            }
-            None
-        }
-        _ => None,
     }
+    (!bases.is_empty()).then(|| LuaType::from_vec(bases))
 }
 
 /// Returns whether a dynamic index expression is a numeric for-loop variable bounded by `#prefix`.
@@ -3937,7 +3910,10 @@ fn apply_narrowing(model: &SemanticModel, mut ty: LuaType, narrowing: &Narrowing
             filter_type_by_member_truthiness(model, ty, key, *keep_matching)
         }
         Narrowing::ArrayLen(max) => {
-            if let LuaType::Array(array) = &mut ty {
+            // A known minimum stays: only it proves that an element exists.
+            if let LuaType::Array(array) = &mut ty
+                && !matches!(array.get_len(), LuaArrayLen::Min(_))
+            {
                 let base = array.get_base().clone();
                 ty = LuaType::Array(Rc::new(LuaArrayType::new(base, LuaArrayLen::Max(*max))));
             }
@@ -3946,7 +3922,11 @@ fn apply_narrowing(model: &SemanticModel, mut ty: LuaType, narrowing: &Narrowing
         Narrowing::ArrayMinLen(min) => {
             if let LuaType::Array(array) = &mut ty {
                 let base = array.get_base().clone();
-                ty = LuaType::Array(Rc::new(LuaArrayType::new(base, LuaArrayLen::Min(*min))));
+                let min = match array.get_len() {
+                    LuaArrayLen::Min(known) => *min.max(known),
+                    LuaArrayLen::Max(_) | LuaArrayLen::None => *min,
+                };
+                ty = LuaType::Array(Rc::new(LuaArrayType::new(base, LuaArrayLen::Min(min))));
             }
             ty
         }
@@ -5291,11 +5271,11 @@ fn table_literal_index_string(
 
 /// Array-length guards like `#arr == n` / `#arr <= n` / `#arr >= n`:
 /// narrow the array length on the path to a known upper bound (`Max`) or lower bound (`Min`).
+/// `is_subject` tells whether the operand of `#` is the traced local or member.
 fn array_len_condition(
-    model: &SemanticModel,
-    decl: &SemanticId,
     cond: &LuaExpr,
     branch_is_true: bool,
+    is_subject: impl FnOnce(&LuaExpr) -> bool,
 ) -> Option<Narrowing> {
     let (cond, branch_is_true) = normalize_condition(cond.clone(), branch_is_true)?;
     let LuaExpr::BinaryExpr(binary) = cond else {
@@ -5310,19 +5290,21 @@ fn array_len_condition(
     if unary_expr.get_op_token()?.get_op() != UnaryOperator::OpLen {
         return None;
     }
-    let LuaExpr::NameExpr(name_expr) = unary_expr.get_expr()? else {
-        return None;
-    };
-    if model.resolve_name(name_expr.get_position()).as_ref() != Some(decl) {
-        return None;
-    }
     let bound = match literal {
         LuaType::IntegerConst(i) | LuaType::DocIntegerConst(i) => i,
         _ => return None,
     };
+    if !is_subject(&unary_expr.get_expr()?) {
+        return None;
+    }
 
     match op {
         BinaryOperator::OpEq if branch_is_true => Some(Narrowing::ArrayMinLen(bound)),
+        BinaryOperator::OpNe if !branch_is_true => Some(Narrowing::ArrayMinLen(bound)),
+        // A length is never negative: "not 0" is "at least 1".
+        BinaryOperator::OpEq | BinaryOperator::OpNe if bound == 0 => {
+            Some(Narrowing::ArrayMinLen(1))
+        }
         BinaryOperator::OpLe if branch_is_true => Some(Narrowing::ArrayLen(bound)),
         BinaryOperator::OpLe => match bound.checked_add(1) {
             Some(next) => Some(Narrowing::ArrayMinLen(next)),
@@ -5337,6 +5319,44 @@ fn array_len_condition(
         BinaryOperator::OpGt => Some(Narrowing::ArrayLen(bound)),
         _ => None,
     }
+}
+
+/// The branches of a merge that can be taken: not those straight from a condition whose literal
+/// never goes that way (`1` being falsy in `a and 1 or b`). Only a merge drops such a path; code
+/// inside it keeps its types. All of them when none can be taken.
+fn live_branches(model: &SemanticModel, tree: &FlowTree, branches: &[FlowId]) -> Vec<FlowId> {
+    let live: Vec<FlowId> = branches
+        .iter()
+        .copied()
+        .filter(|branch| !is_never_taken(model, tree, *branch))
+        .collect();
+    if live.is_empty() {
+        branches.to_vec()
+    } else {
+        live
+    }
+}
+
+fn is_never_taken(model: &SemanticModel, tree: &FlowTree, branch: FlowId) -> bool {
+    let (cond, branch_is_true) = match tree.get_flow_node(branch).map(|node| &node.kind) {
+        Some(FlowNodeKind::TrueCondition(cond)) => (cond, true),
+        Some(FlowNodeKind::FalseCondition(cond)) => (cond, false),
+        _ => return false,
+    };
+    let Some((LuaExpr::LiteralExpr(literal), branch_is_true)) =
+        flow_condition_expr(model, cond).and_then(|cond| normalize_condition(cond, branch_is_true))
+    else {
+        return false;
+    };
+    literal_type(&literal).is_some_and(|ty| {
+        let truthy = !matches!(ty, LuaType::Nil | LuaType::BooleanConst(false));
+        truthy != branch_is_true
+    })
+}
+
+fn is_name_of_decl(model: &SemanticModel, decl: &SemanticId, expr: &LuaExpr) -> bool {
+    matches!(expr, LuaExpr::NameExpr(name_expr)
+        if model.resolve_name(name_expr.get_position()).as_ref() == Some(decl))
 }
 
 /// Get a local variable's initializer expression (one level only, does not follow alias chains).
@@ -5559,7 +5579,9 @@ fn narrow_condition(
     if let Some(narrowing) = direct_narrow_condition(model, decl, &cond, has_prior_narrowing) {
         return Some(narrowing);
     }
-    if let Some(narrowing) = array_len_condition(model, decl, &cond, true) {
+    if let Some(narrowing) =
+        array_len_condition(&cond, true, |operand| is_name_of_decl(model, decl, operand))
+    {
         return Some(narrowing);
     }
     if let Some(narrowing) =
@@ -5594,6 +5616,12 @@ fn narrow_member_condition(
         if let Some(narrowing) = rawget_member_narrowing(model, member, call, branch_is_true) {
             return Some(narrowing);
         }
+    }
+    if let Some(narrowing) = array_len_condition(&cond, branch_is_true, |operand| {
+        matches!(operand, LuaExpr::IndexExpr(index_expr)
+            if member_access_matches(model, member, access, index_expr))
+    }) {
+        return Some(narrowing);
     }
     // `if t.x.k then`: owner narrowing of the member `t.x` by its own member `k`, as
     // `direct_narrow_condition` does for `if x.k then` on a local.
@@ -6428,7 +6456,9 @@ fn narrow_condition_false(
     {
         return Some(narrowing);
     }
-    if let Some(narrowing) = array_len_condition(model, decl, &cond, false) {
+    if let Some(narrowing) = array_len_condition(&cond, false, |operand| {
+        is_name_of_decl(model, decl, operand)
+    }) {
         return Some(narrowing);
     }
     if let Some(narrowing) =
@@ -6748,10 +6778,24 @@ fn is_singleton_value_type(ty: &LuaType) -> bool {
     )
 }
 
+/// Whether `narrowed` is the `declared` array (its nil aside) plus a length bound from a guard,
+/// which a projection from the declaration must not drop.
+fn has_length_beyond(declared: &LuaType, narrowed: &LuaType) -> bool {
+    let LuaType::Array(narrowed) = narrowed else {
+        return false;
+    };
+    *narrowed.get_len() != LuaArrayLen::None
+        && matches!(remove_type(declared.clone(), &LuaType::Nil), LuaType::Array(declared)
+            if declared.get_base() == narrowed.get_base())
+}
+
 /// Whether `prefix` is more specific than `base`, suitable for member projection.
 /// Note: `type_check` treats source unions as "passes if any component is compatible";
 /// here every component of the union must be compatible, avoiding `LeftFoo|LeftBar` projecting to `LeftFoo`.
 fn member_type_more_specific(model: &SemanticModel, prefix: &LuaType, base: &LuaType) -> bool {
+    if has_length_beyond(prefix, base) {
+        return false;
+    }
     // A reaching table value names a particular allocation. A compatible
     // table from the receiver's initializer can be a different allocation.
     if is_singleton_value_type(base) || matches!(base, LuaType::TableConst(_)) {
@@ -7208,14 +7252,14 @@ fn walk_decl(
             }
             let mut merged = LuaType::Unknown;
             let branch_mode = TraceMode::MergeBranch;
-            for branch in branches {
+            for branch in live_branches(model, tree, branches) {
                 let mut branch_visited = visited.clone();
                 let mut branch_path = path.clone();
                 if let Some(branch_ty) = trace_decl(
                     model,
                     decl,
                     tree,
-                    *branch,
+                    branch,
                     purpose,
                     branch_mode,
                     &mut branch_visited,
@@ -7339,7 +7383,7 @@ fn walk_member(
                 return trace_member(model, member, access, tree, common, visited, path);
             }
             let mut merged = LuaType::Unknown;
-            for branch in branches {
+            for branch in live_branches(model, tree, branches) {
                 let mut branch_visited = visited.clone();
                 let mut branch_path = path.clone();
                 if let Some(branch_ty) = trace_member(
@@ -7347,7 +7391,7 @@ fn walk_member(
                     member,
                     access,
                     tree,
-                    *branch,
+                    branch,
                     &mut branch_visited,
                     &mut branch_path,
                 )? {
@@ -7559,6 +7603,20 @@ fn merge_types(left: LuaType, right: LuaType) -> LuaType {
     }
     let mut types: Vec<LuaType> = Vec::new();
     for ty in candidates {
+        // One array with two length bounds keeps what both paths prove.
+        if let LuaType::Array(array) = &ty
+            && let Some(LuaType::Array(existing)) = types.iter_mut().find(|existing| {
+                matches!(existing, LuaType::Array(existing) if existing.get_base() == array.get_base())
+            })
+        {
+            let len = match (existing.get_len(), array.get_len()) {
+                (LuaArrayLen::Min(a), LuaArrayLen::Min(b)) => LuaArrayLen::Min(*a.min(b)),
+                (LuaArrayLen::Max(a), LuaArrayLen::Max(b)) => LuaArrayLen::Max(*a.max(b)),
+                _ => LuaArrayLen::None,
+            };
+            *existing = Rc::new(LuaArrayType::new(array.get_base().clone(), len));
+            continue;
+        }
         // Wider base types absorb their constant/narrower type subsets (`"a" | string` → `string`),
         // and a part already present stays one part (`T? | nil` is `T?`, not `T | nil | nil`).
         if types

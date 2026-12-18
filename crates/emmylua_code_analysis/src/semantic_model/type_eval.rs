@@ -559,7 +559,10 @@ fn map_alias_children<'a>(
             generic.get_base_type_id(),
             generic.get_params().iter().map(&mut *map).collect(),
         ))),
-        Array(array) => Array(Rc::new(LuaArrayType::from_base_type(map(array.get_base())))),
+        Array(array) => Array(Rc::new(LuaArrayType::new(
+            map(array.get_base()),
+            array.get_len().clone(),
+        ))),
         Tuple(tuple) => Tuple(Rc::new(LuaTupleType::new(
             tuple.get_types().iter().map(&mut *map).collect(),
             tuple.status,

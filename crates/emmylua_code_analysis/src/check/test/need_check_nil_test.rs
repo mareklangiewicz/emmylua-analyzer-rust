@@ -2737,4 +2737,161 @@ mod test {
         assert!(ws.has_no_diagnostic(DiagnosticCode::NeedCheckNil, source));
         assert!(ws.has_no_diagnostic(DiagnosticCode::ParamTypeMismatch, source));
     }
+
+    /// #119: a length guard proves an element on a field as it does on a local, and a length that
+    /// is not 0 is at least 1.
+    #[test]
+    fn test_length_guard_proves_element_of_local_and_field() {
+        let mut wrong = Vec::new();
+        for (body, clean) in [
+            ("return #L == 1 and L[1].x", true),
+            ("return #L > 0 and L[1].x", true),
+            ("return 0 < #L and L[1].x", true),
+            ("if #L >= 2 then return L[2].x end", true),
+            ("return #L ~= 0 and L[1].x", true),
+            ("return #L == 0 and 1 or L[1].x", true),
+            ("if #L == 0 then return end return L[1].x", true),
+            ("if #L < 1 then return end return L[1].x", true),
+            ("if #L ~= 2 then return end return L[2].x", true),
+            // A later, weaker guard keeps the earlier bound.
+            ("return #L > 2 and #L ~= 0 and L[3].x", true),
+            ("return #L > 0 and #L < 5 and L[1].x", true),
+            // Every path proves enough.
+            (
+                "if flag then if #L < 1 then return end else if #L < 2 then return end end return L[1].x",
+                true,
+            ),
+            // True hits: some path proves too little.
+            (
+                "if flag then if #L < 1 then return end else if #L < 2 then return end end return L[2].x",
+                false,
+            ),
+            (
+                "if flag then if #L < 2 then return end else if #L < 1 then return end end return L[2].x",
+                false,
+            ),
+            (
+                "if flag then if #L == 0 then return end end return L[1].x",
+                false,
+            ),
+            // True hits.
+            ("return L[1].x", false),
+            ("return #L == 1 and L[2].x", false),
+            ("return #L ~= 1 and L[1].x", false),
+            ("return #L == 0 and L[1].x", false),
+            ("return #L < 5 and L[1].x", false),
+            ("return #other > 0 and L[1].x", false),
+            ("return #o.other > 0 and L[1].x", false),
+            ("if #L > 0 then L = other return L[1].x end", false),
+        ] {
+            for list in ["r", "o.r", "o.sub.r"] {
+                let source = format!(
+                    r#"
+                ---@class V
+                ---@field x string
+                ---@class O
+                ---@field r V[]
+                ---@field other V[]
+                ---@field sub O
+                ---@param r V[]
+                ---@param other V[]
+                ---@param o O
+                ---@param flag boolean
+                local function f(r, other, o, flag)
+                    {}
+                end
+                return f
+                "#,
+                    body.replace('L', list)
+                );
+                let diagnostics = check_source(&source);
+                let count = count_by_code(&diagnostics, DiagnosticCode::NeedCheckNil);
+                if (count == 0) != clean {
+                    wrong.push(format!("{list}: {body}: {count} hit(s)"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// Code in a branch its literal condition never takes keeps its types: only a merge drops it.
+    #[test]
+    fn test_dead_literal_branch_keeps_types_inside() {
+        let diagnostics = check_source(
+            r#"
+            ---@class O
+            ---@field f fun()
+            ---@param f fun()
+            ---@param o O
+            local function g(f, o)
+                if false then f() o.f() end
+                if true then return 1 else f() o.f() end
+            end
+            return g
+            "#,
+        );
+        assert_eq!(
+            count_by_code(&diagnostics, DiagnosticCode::CallNonCallable),
+            0,
+            "{diagnostics:?}"
+        );
+    }
+
+    /// The same guard on `self`, with the field also written in another method.
+    #[test]
+    fn test_length_guard_on_self_field_written_elsewhere() {
+        for (body, hits) in [
+            ("return #self.r > 0 and self.r[1].x", 0),
+            ("return self.r[1].x", 1),
+        ] {
+            let source = format!(
+                r#"
+            ---@class V
+            ---@field x string
+            ---@class O
+            ---@field r V[]
+            local O = {{}}
+            ---@param list V[]
+            function O:reset(list) self.r = list end
+            function O:first() {body} end
+            return O
+            "#
+            );
+            let diagnostics = check_source(&source);
+            assert_eq!(
+                count_by_code(&diagnostics, DiagnosticCode::NeedCheckNil),
+                hits,
+                "{body}: {diagnostics:?}"
+            );
+        }
+    }
+
+    /// An optional list needs its own nil guard before the length guard.
+    #[test]
+    fn test_length_guard_on_optional_field() {
+        for (body, hits) in [
+            ("return o.q and #o.q > 0 and o.q[1].x", 0),
+            ("return o.q and o.q[1].x", 1),
+        ] {
+            let source = format!(
+                r#"
+            ---@class V
+            ---@field x string
+            ---@class O
+            ---@field q? V[]
+            ---@param o O
+            local function f(o)
+                {body}
+            end
+            return f
+            "#
+            );
+            let diagnostics = check_source(&source);
+            assert_eq!(
+                count_by_code(&diagnostics, DiagnosticCode::NeedCheckNil),
+                hits,
+                "{body}: {diagnostics:?}"
+            );
+        }
+    }
 }
