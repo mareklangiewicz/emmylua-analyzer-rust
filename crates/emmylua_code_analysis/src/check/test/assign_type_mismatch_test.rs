@@ -5214,4 +5214,44 @@ return t
             );
         }
     }
+
+    // #121: a cast on the left operand of `and`/`or` types that operand, as one in parentheses does.
+    #[test]
+    fn test_inline_cast_on_left_operand_of_logical_op() {
+        for (ty, expr, clean) in [
+            ("integer", "v --[[@as integer]] or 0", true),
+            ("integer", "list[3] --[[@as integer]] or 0", true),
+            ("integer", "nil or v --[[@as integer]] or 0", true),
+            ("integer", "flag and v --[[@as integer]] or 0", true),
+            ("'q'", "n --[[@as false]] and 1 or 'q'", true),
+            ("integer", "n --[[@cast -?]] and 1", true),
+            ("integer", "(v --[[@as integer]]) or 0", true),
+            // The no-cast twins: each cell above depends on its cast.
+            ("integer", "v or 0", false),
+            ("integer", "list[3] or 0", false),
+            ("integer", "flag and v or 0", false),
+            ("'q'", "n and 1 or 'q'", false),
+            ("integer", "n and 1", false),
+            // A cast on the left operand says nothing about the right one.
+            ("integer", "n --[[@as nil]] or v", false),
+        ] {
+            let source = format!(
+                r#"
+            ---@param v string|integer
+            ---@param n integer?
+            ---@param flag boolean
+            ---@param list (string|integer)[]
+            local function f(v, n, flag, list)
+                ---@type {ty}
+                local x = {expr}
+                return x
+            end
+            return f
+            "#
+            );
+            let diagnostics = check_source(&source);
+            let count = count_by_code(&diagnostics, DiagnosticCode::AssignTypeMismatch);
+            assert_eq!(count == 0, clean, "{expr}: {diagnostics:?}");
+        }
+    }
 }

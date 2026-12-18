@@ -9,8 +9,8 @@
 //! must be exactly identical to the original recursive implementation, because flow ids depend on the node creation order.
 
 use emmylua_parser::{
-    BinaryOperator, LuaAssignStat, LuaAst, LuaAstNode, LuaBlock, LuaCallExprStat,
-    LuaElseIfClauseStat, LuaExpr, LuaForRangeStat, LuaForStat, LuaFuncStat, LuaIfStat,
+    BinaryOperator, LuaAssignStat, LuaAst, LuaAstNode, LuaBinaryExpr, LuaBlock, LuaCallExprStat,
+    LuaComment, LuaElseIfClauseStat, LuaExpr, LuaForRangeStat, LuaForStat, LuaFuncStat, LuaIfStat,
     LuaIndexExpr, LuaLocalStat, LuaRepeatStat, LuaVarExpr, LuaWhileStat, UnaryOperator,
 };
 
@@ -69,6 +69,11 @@ enum Continuation {
     },
     /// Create a Block task after receiving a value
     ThenBlock { block: LuaBlock },
+    /// `and`/`or`: bind the casts written on the left operand, now that it is bound
+    LeftCasts {
+        binary_expr: LuaBinaryExpr,
+        left: LuaExpr,
+    },
     /// Safe index: bind child nodes after the prefix condition completes
     SafeIndexDone { index_expr: LuaIndexExpr },
     /// Unary not: restore the condition targets
@@ -301,6 +306,10 @@ impl<'a, 'b> BindEngine<'a, 'b> {
                             label: pre_right,
                             default: None,
                         });
+                        self.stack.push(Continuation::LeftCasts {
+                            binary_expr,
+                            left: left.clone(),
+                        });
                         Step::Task(Task::Cond(
                             left,
                             current,
@@ -318,6 +327,10 @@ impl<'a, 'b> BindEngine<'a, 'b> {
                         self.stack.push(Continuation::ThenFinish {
                             label: pre_right,
                             default: None,
+                        });
+                        self.stack.push(Continuation::LeftCasts {
+                            binary_expr,
+                            left: left.clone(),
                         });
                         Step::Task(Task::Cond(
                             left,
@@ -882,6 +895,19 @@ impl<'a, 'b> BindEngine<'a, 'b> {
                 false_target,
             } => Step::Task(Task::Cond(expr, value, true_target, false_target)),
             Continuation::ThenBlock { block } => Step::Task(Task::Block(block, value)),
+            Continuation::LeftCasts { binary_expr, left } => {
+                // `x --[[@as T]] or y`: the comment is a child of the binary expression, beside `x`.
+                // Only the operand's own flow changes; the incoming value is passed through.
+                for comment in binary_expr.children::<LuaComment>() {
+                    if comment
+                        .get_owner()
+                        .is_some_and(|owner| owner.get_syntax_id() == left.get_syntax_id())
+                    {
+                        bind_comment(self.binder, comment, value);
+                    }
+                }
+                Step::Done(value)
+            }
             Continuation::SafeIndexDone { index_expr } => {
                 self.spawn_children(LuaAst::LuaIndexExpr(index_expr), value)
             }
