@@ -400,6 +400,17 @@ impl<'db> SemanticModel<'db> {
                     vec![base, key],
                 )))
             }
+            LuaDocType::Union(union) => {
+                let mut types = Vec::new();
+                for ty in union.get_types() {
+                    let ty = self.project_doc_type_impl(&ty, scope);
+                    match ty {
+                        LuaType::Union(inner) => types.extend(inner.iter().cloned()),
+                        other => types.push(other),
+                    }
+                }
+                LuaType::union(types)
+            }
             LuaDocType::Binary(binary) => {
                 let Some((left, right)) = binary.get_types() else {
                     return self.analysis().doc_type_node_lua(file_id, doc_ty, generics);
@@ -411,16 +422,6 @@ impl<'db> SemanticModel<'db> {
                         LuaType::Intersection(Rc::new(LuaIntersectionType::new(vec![
                             left_ty, right_ty,
                         ])))
-                    }
-                    Some(LuaTypeBinaryOperator::Union) => {
-                        let mut types = Vec::new();
-                        for ty in [left_ty, right_ty] {
-                            match ty {
-                                LuaType::Union(union) => types.extend(union.iter().cloned()),
-                                other => types.push(other),
-                            }
-                        }
-                        LuaType::union(types)
                     }
                     Some(LuaTypeBinaryOperator::Sub) => sub_type_call(left_ty, right_ty),
                     _ => self.analysis().doc_type_node_lua(file_id, doc_ty, generics),
@@ -598,6 +599,17 @@ impl<'db> SemanticModel<'db> {
                 }
                 self.project_doc_type_impl(doc_ty, scope)
             }
+            LuaDocType::Union(union) => {
+                let mut types = Vec::new();
+                for ty in union.get_types() {
+                    let ty = self.doc_type_lua_rich_scoped(&ty, scope, state);
+                    match ty {
+                        LuaType::Union(inner) => types.extend(inner.iter().cloned()),
+                        other => types.push(other),
+                    }
+                }
+                LuaType::union(types)
+            }
             LuaDocType::Binary(binary) => {
                 let Some((left, right)) = binary.get_types() else {
                     return self
@@ -607,16 +619,6 @@ impl<'db> SemanticModel<'db> {
                 let left_ty = self.doc_type_lua_rich_scoped(&left, scope, state);
                 let right_ty = self.doc_type_lua_rich_scoped(&right, scope, state);
                 match binary.get_op_token().map(|op| op.get_op()) {
-                    Some(LuaTypeBinaryOperator::Union) => {
-                        let mut types = Vec::new();
-                        for ty in [left_ty, right_ty] {
-                            match ty {
-                                LuaType::Union(union) => types.extend(union.iter().cloned()),
-                                other => types.push(other),
-                            }
-                        }
-                        LuaType::union(types)
-                    }
                     Some(LuaTypeBinaryOperator::Intersection) => {
                         LuaType::Intersection(Rc::new(LuaIntersectionType::new(vec![
                             left_ty, right_ty,

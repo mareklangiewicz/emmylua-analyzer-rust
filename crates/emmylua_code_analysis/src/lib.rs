@@ -44,6 +44,7 @@ pub use semantic_db::*;
 pub use semantic_model::SemanticModel;
 pub use semantic_model::attribute_overload::select_attribute_overload;
 pub use semantic_model::index_signature::IndexInfo;
+pub use semantic_model::infer::{InferFailReason, InferGuard, InferGuardKey, InferResult};
 pub use semantic_model::member::MemberCollectMode;
 /// Semantic member lookup result (completion candidate).
 pub use semantic_model::member::MemberInfo;

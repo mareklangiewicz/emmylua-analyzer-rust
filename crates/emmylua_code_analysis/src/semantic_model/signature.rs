@@ -1,6 +1,6 @@
 use crate::semantic_model::infer::vm::expand_callable_types_in_model;
 use crate::semantic_model::type_check::TypeCheckFailReason;
-use crate::types::{TypeCandidate, TypeShell};
+use crate::types::TypeShell;
 use crate::{InFiled, IndexInfo, OperatorDef};
 
 use super::prelude::*;
@@ -19,17 +19,17 @@ pub(crate) fn needs_rich_doc_type(ty: &LuaType) -> bool {
 }
 
 fn has_generic_result(shell: &TypeShell) -> bool {
-    shell.candidates.iter().any(|candidate| match candidate {
-        TypeCandidate::Generic(_) => true,
-        TypeCandidate::Multi(slots) | TypeCandidate::Tuple(slots) => {
+    match shell {
+        TypeShell::Generic(_) => true,
+        TypeShell::Multi(slots) | TypeShell::Tuple(slots) | TypeShell::Union(slots) => {
             slots.iter().any(has_generic_result)
         }
-        TypeCandidate::Variadic(base)
-        | TypeCandidate::Repeat(base)
-        | TypeCandidate::Array(base) => has_generic_result(base),
-        TypeCandidate::GenericInstance(instance) => instance.args.iter().any(has_generic_result),
+        TypeShell::Variadic(base) | TypeShell::Repeat(base) | TypeShell::Array(base) => {
+            has_generic_result(base)
+        }
+        TypeShell::GenericInstance(instance) => instance.args.iter().any(has_generic_result),
         _ => false,
-    })
+    }
 }
 
 impl<'db> SemanticModel<'db> {

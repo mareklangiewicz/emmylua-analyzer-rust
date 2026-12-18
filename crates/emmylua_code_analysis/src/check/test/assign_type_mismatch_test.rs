@@ -5060,6 +5060,34 @@ return t
         }
     }
 
+    // Resolving a member use must not scan every member of a large module class (N methods
+    // reading `self.x` were O(N³)), and `C.x` must still resolve to its `@field` (the one hit).
+    #[test]
+    #[ntest::timeout(5000)]
+    fn test_many_member_reads_on_a_module_class_stay_fast() {
+        const METHODS: u32 = 1500;
+        let mut src = String::from("---@class C\n---@field x integer\nlocal C = {}\n");
+        for i in 0..METHODS {
+            src.push_str(&format!("function C:m{i}() return self.x end\n"));
+        }
+        src.push_str("---@type string\nlocal s = C.x\nreturn C\n");
+        // Only this checker: running all of them over 1500 methods is slow in a debug build.
+        let mut ws = VirtualWorkspace::new();
+        ws.analysis
+            .diagnostic
+            .enable_only(DiagnosticCode::AssignTypeMismatch);
+        let file_id = ws.def(&src);
+        let lines: Vec<u32> = ws
+            .analysis
+            .diagnose_file(file_id, CancellationToken::new())
+            .unwrap_or_default()
+            .iter()
+            .map(|d| d.range.start.line)
+            .collect();
+        // 0-based: 3 header lines, the methods, `---@type string`, then `local s = C.x`.
+        assert_eq!(lines, [METHODS + 4]);
+    }
+
     // #59: a literal with several mismatching entries is reported once, at the entry the record's
     // fields put first. The fields were walked in hash order, which differs per map, so the
     // reported line moved between runs of the same binary. Each `check_source` builds a fresh
@@ -5105,34 +5133,6 @@ return t
                 .collect();
             assert_eq!(lines, [10].into(), "{target}");
         }
-    }
-
-    // Fork #86: resolving a member use must not scan every member of a large module class, and
-    // `C.x` must still resolve to its `@field` (the one hit).
-    #[test]
-    #[ntest::timeout(5000)]
-    fn test_many_member_reads_on_a_module_class_stay_fast() {
-        const METHODS: u32 = 1500;
-        let mut src = String::from("---@class C\n---@field x integer\nlocal C = {}\n");
-        for i in 0..METHODS {
-            src.push_str(&format!("function C:m{i}() return self.x end\n"));
-        }
-        src.push_str("---@type string\nlocal s = C.x\nreturn C\n");
-        // Only this checker: running all of them over 1500 methods is slow in a debug build.
-        let mut ws = VirtualWorkspace::new();
-        ws.analysis
-            .diagnostic
-            .enable_only(DiagnosticCode::AssignTypeMismatch);
-        let file_id = ws.def(&src);
-        let lines: Vec<u32> = ws
-            .analysis
-            .diagnose_file(file_id, CancellationToken::new())
-            .unwrap_or_default()
-            .iter()
-            .map(|d| d.range.start.line)
-            .collect();
-        // 0-based: 3 header lines, the methods, `---@type string`, then `local s = C.x`.
-        assert_eq!(lines, [METHODS + 4]);
     }
 
     // #111: a member function whose return is unknown, or has an unknown row, must not
