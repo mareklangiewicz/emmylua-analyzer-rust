@@ -1042,6 +1042,12 @@ impl<'db> SemanticModel<'db> {
         for info in &infos {
             out.extend(expand_callable_types_in_model(self, &info.typ));
         }
+        // No member of that name: `{ x = function(q) end }` declared `table<string, fun(q: P)>`.
+        if infos.is_empty()
+            && let Some(ty) = self.expected_key_type(&owner_ty, &key, &mut Vec::new())
+        {
+            out.extend(expand_callable_types_in_model(self, &ty));
+        }
         // Repeated `@field` non-overload: the last one overrides previous ones (expected by the third test case).
         if out.len() > 1 {
             out = vec![out.pop()?];

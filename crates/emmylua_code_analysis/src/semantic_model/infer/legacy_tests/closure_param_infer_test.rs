@@ -562,4 +562,72 @@ mod test {
             assert_eq!(ws.expr_ty("ParamY"), ws.ty("string"), "{annotation}");
         }
     }
+
+    /// A closure that is a value of a literal takes its params from the declared value type, when
+    /// only an index signature or the array element covers its key, at its own key or above it.
+    #[test]
+    fn test_closure_param_from_index_signature_value() {
+        let cases = [
+            ("table<string, F>", "{ x = function(q) Got = q end }", "P"),
+            ("table<string, F>?", "{ x = function(q) Got = q end }", "P"),
+            ("{ [string]: F }", "{ x = function(q) Got = q end }", "P"),
+            ("Sig", "{ x = function(q) Got = q end }", "P"),
+            ("F[]", "{ function(q) Got = q end }", "P"),
+            ("Map", "{ m = { x = function(q) Got = q end } }", "P"),
+            ("OptMap", "{ m = { x = function(q) Got = q end } }", "P"),
+            ("OptMap|{}", "{ m = { x = function(q) Got = q end } }", "P"),
+            // An index signature above the closure's own key.
+            (
+                "table<string, Named>",
+                "{ x = { cb = function(q) Got = q end } }",
+                "P",
+            ),
+            // The snacks.nvim shape: a union value through a self-referring alias.
+            (
+                "table<string, Spec>",
+                "{ x = function(q) Got = q end }",
+                "P",
+            ),
+            // Controls: the named member wins, and a key outside the signature's domain has no type.
+            ("Both", "{ x = function(q) Got = q end }", "integer"),
+            (
+                "table<integer, F>",
+                "{ x = function(q) Got = q end }",
+                "unknown",
+            ),
+        ];
+        let wrong: Vec<_> = cases
+            .iter()
+            .filter_map(|(declared, literal, expected)| {
+                let mut ws = VirtualWorkspace::new();
+                ws.def(&format!(
+                    r#"
+                    ---@class P
+                    ---@field preview integer
+                    ---@alias F fun(q: P)
+                    ---@alias One string|F|{{ action?: One }}
+                    ---@alias Spec One|One[]
+                    ---@class Sig
+                    ---@field [string] F
+                    ---@class Both
+                    ---@field x fun(q: integer)
+                    ---@field [string] F
+                    ---@class Named
+                    ---@field cb? F
+                    ---@class Map
+                    ---@field m table<string, F>
+                    ---@class OptMap
+                    ---@field m? table<string, F>
+
+                    ---@type {declared}
+                    local t = {literal}
+                    "#
+                ));
+                let got = ws.expr_ty("Got");
+                let got = ws.humanize_type(got);
+                (got != *expected).then(|| format!("{declared}: {got}, not {expected}"))
+            })
+            .collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
 }

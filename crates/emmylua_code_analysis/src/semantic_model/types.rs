@@ -5,6 +5,7 @@ use super::prelude::*;
 use crate::LuaTypeIdentifier;
 use crate::semantic_db::TypeDefList;
 use crate::semantic_db::facts::member_key_from_index_key;
+use crate::semantic_model::member::{index_signature_type, member_key_type};
 use crate::semantic_model::signature::needs_rich_doc_type;
 use crate::semantic_model::type_eval::substitute_named_refs;
 use emmylua_parser::{LuaForStat, LuaTableExpr};
@@ -1223,7 +1224,9 @@ impl<'db> SemanticModel<'db> {
         self.expected_key_type(owner, &key, &mut Vec::new())
     }
 
-    fn expected_key_type(
+    /// What `key` of a value declared `owner` should hold: its named member, else what an index
+    /// signature covering the key gives (`table<string, V>`, `{ [string]: V }`, `---@field [string] V`).
+    pub(crate) fn expected_key_type(
         &self,
         owner: &LuaType,
         key: &LuaMemberKey,
@@ -1252,11 +1255,16 @@ impl<'db> SemanticModel<'db> {
                         aliases.push(id.clone());
                         self.expected_key_type(&target, key, aliases)
                     }
-                    None => self.member_type(owner, key),
+                    None => self.member_or_index_type(owner, key),
                 }
             }
-            _ => self.member_type(owner, key),
+            _ => self.member_or_index_type(owner, key),
         }
+    }
+
+    fn member_or_index_type(&self, owner: &LuaType, key: &LuaMemberKey) -> Option<LuaType> {
+        self.member_type(owner, key)
+            .or_else(|| index_signature_type(self, owner, &member_key_type(key)?))
     }
 
     /// All members of a prefix type (completion candidates; `@field` + inheritance + runtime values, with generic substitution).
