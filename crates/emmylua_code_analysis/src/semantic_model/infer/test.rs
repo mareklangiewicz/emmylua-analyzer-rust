@@ -1,5 +1,6 @@
 //! Infer-layer tests: faithful projection + name/member/expression inference.
 
+use crate::EmmyrcLuaVersion;
 use crate::LuaTupleStatus;
 use crate::LuaTupleType;
 use crate::VirtualWorkspace;
@@ -2066,7 +2067,7 @@ fn test_unsigned_integer_key_is_one_member_for_write_and_read() {
     // the VM reads it back.
     let mut ws = VirtualWorkspace::new();
     let mut config = Emmyrc::default();
-    config.runtime.version = crate::EmmyrcLuaVersion::LuaJIT;
+    config.runtime.version = EmmyrcLuaVersion::LuaJIT;
     ws.analysis.update_config(config.into());
     ws.def(
         r#"

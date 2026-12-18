@@ -1,3 +1,6 @@
+use crate::DiagnosticCode;
+use crate::check;
+
 #[cfg(test)]
 mod test {
     use crate::check;
@@ -596,10 +599,9 @@ fn rawget_of_a_key_no_member_answers_is_not_always_truthy() {
 
 #[googletest::gtest]
 fn a_false_or_boolean_condition_is_not_constant_after_an_if_on_it() {
-    use crate::DiagnosticCode;
     // `a and b` of two booleans is `false|boolean`. Truthy narrowing dropped `boolean` (to
     // Unknown), so the merge after `if on then end` kept only the else branch's `false`.
-    crate::check::test::assert_clean_cases(
+    check::test::assert_clean_cases(
         DiagnosticCode::UnnecessaryIf,
         "---@param a boolean\n---@param b boolean\nlocal function f(a, b)\n  local on = a and b\n",
         &[
@@ -627,7 +629,7 @@ fn a_false_or_boolean_condition_is_not_constant_after_an_if_on_it() {
 #[googletest::gtest]
 fn truthiness_narrows_boolean_to_true_and_false() {
     use googletest::prelude::*;
-    let diagnostics = crate::check::test::check_source(
+    let diagnostics = check::test::check_source(
         r#"
         ---@param on boolean
         local function f(on)
@@ -644,7 +646,7 @@ fn truthiness_narrows_boolean_to_true_and_false() {
     );
     let messages: Vec<_> = diagnostics
         .iter()
-        .filter(|d| d.code == crate::DiagnosticCode::AssignTypeMismatch)
+        .filter(|d| d.code == DiagnosticCode::AssignTypeMismatch)
         .map(|d| d.message.lines().next().unwrap_or_default().to_string())
         .collect();
     assert_that!(

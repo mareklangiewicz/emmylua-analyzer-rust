@@ -1,5 +1,6 @@
 //! Shared traversal and syntax matching for guarded array reads.
 
+use super::same_member_access;
 use std::collections::HashSet;
 
 use emmylua_parser::{BinaryOperator, LuaAstNode, LuaExpr, LuaIndexExpr, UnaryOperator};
@@ -64,11 +65,7 @@ pub(super) fn guarded_on_all_paths<G, A>(
                     .and_then(|chunk| cast_ptr.to_node(&chunk))
                     .and_then(|cast| cast.get_key_expr())
                     .is_some_and(|target| {
-                        super::same_member_access(
-                            model,
-                            &target,
-                            &LuaExpr::IndexExpr(index.clone()),
-                        )
+                        same_member_access(model, &target, &LuaExpr::IndexExpr(index.clone()))
                     }) =>
             {
                 return None;

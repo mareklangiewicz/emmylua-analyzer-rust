@@ -1,4 +1,5 @@
 use super::prelude::*;
+use super::signature;
 use crate::semantic_model::infer::vm::{InferVm, bind_signature_generics};
 use crate::{LuaArrayType, LuaConditionalType, LuaMappedType};
 
@@ -175,7 +176,7 @@ impl<'db> SemanticModel<'db> {
         type_syntax: LuaSyntaxId,
         shell_ty: LuaType,
     ) -> LuaType {
-        if !super::signature::needs_rich_doc_type(&shell_ty) {
+        if !signature::needs_rich_doc_type(&shell_ty) {
             return shell_ty;
         }
         let rich = self.doc_type_lua_rich_in(file_id, type_syntax);

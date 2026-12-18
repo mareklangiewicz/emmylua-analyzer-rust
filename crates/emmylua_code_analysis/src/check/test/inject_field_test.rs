@@ -1,5 +1,6 @@
 #[cfg(test)]
 mod test {
+    use crate::check;
     use crate::check::test::check_source;
     use crate::{DiagnosticCode, VirtualWorkspace};
 
@@ -29,7 +30,7 @@ mod test {
             DiagnosticCode::MissingFields,
         ] {
             assert_eq!(
-                crate::check::test::count_by_code(&diagnostics, code),
+                check::test::count_by_code(&diagnostics, code),
                 0,
                 "{code:?}: {diagnostics:#?}"
             );
@@ -114,7 +115,7 @@ return items
             DiagnosticCode::ParamTypeMismatch,
         ] {
             assert_eq!(
-                crate::check::test::count_by_code(&ok, code),
+                check::test::count_by_code(&ok, code),
                 0,
                 "{code:?}: {ok:#?}"
             );
@@ -140,7 +141,7 @@ return items
             DiagnosticCode::ParamTypeMismatch,
         ] {
             assert_eq!(
-                crate::check::test::count_by_code(&generic, code),
+                check::test::count_by_code(&generic, code),
                 0,
                 "{code:?}: {generic:#?}"
             );
@@ -161,12 +162,12 @@ return items
         "#,
         );
         assert_eq!(
-            crate::check::test::count_by_code(&bad, DiagnosticCode::AssignTypeMismatch),
+            check::test::count_by_code(&bad, DiagnosticCode::AssignTypeMismatch),
             1,
             "{bad:#?}"
         );
         assert_eq!(
-            crate::check::test::count_by_code(&bad, DiagnosticCode::InjectField),
+            check::test::count_by_code(&bad, DiagnosticCode::InjectField),
             1,
             "{bad:#?}"
         );

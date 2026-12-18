@@ -59,6 +59,7 @@ use std::sync::Arc;
 
 use lsp_types::Uri;
 
+use crate::VirtualWorkspace;
 use crate::config::EmmyrcLuaVersion;
 use crate::{DiagnosticCode, EmmyLuaAnalysis, Emmyrc, SemanticDatabase, SemanticModel};
 
@@ -87,7 +88,7 @@ pub(crate) fn check_source_with_emmyrc(source: &str, emmyrc: Emmyrc) -> Vec<Diag
 /// `check_source` with the std library loaded, as `emmylua_check` loads it: the helper for a
 /// test whose source calls std (the first #76 gsub test passed on the bug under `check_source`).
 pub(crate) fn check_source_with_std(source: &str) -> Vec<Diagnostic> {
-    let mut ws = crate::VirtualWorkspace::new_with_init_std_lib();
+    let mut ws = VirtualWorkspace::new_with_init_std_lib();
     let fid = ws.def(source);
     let config = Arc::new(CheckConfig::new(&ws.analysis.get_emmyrc()));
     check_file(&ws.analysis.semantic_model(fid), config)
@@ -115,8 +116,7 @@ pub(crate) fn assert_clean_cases(code: DiagnosticCode, prefix: &str, cases: &[(&
     let wrong: Vec<_> = cases
         .iter()
         .filter(|(src, clean)| {
-            crate::VirtualWorkspace::new().has_no_diagnostic(code, &format!("{prefix}{src}"))
-                != *clean
+            VirtualWorkspace::new().has_no_diagnostic(code, &format!("{prefix}{src}")) != *clean
         })
         .collect();
     assert!(wrong.is_empty(), "{wrong:#?}");

@@ -2,6 +2,7 @@
 mod test {
     use std::{ops::Deref, sync::Arc};
 
+    use crate::check;
     use crate::{DiagnosticCode, VirtualWorkspace};
 
     #[test]
@@ -1369,7 +1370,7 @@ function KPlayer.GetPlayerObjById() end",
             ---@type Cfg
             local x
         "#;
-        crate::check::test::assert_clean_cases(
+        check::test::assert_clean_cases(
             DiagnosticCode::UndefinedField,
             prefix,
             &[

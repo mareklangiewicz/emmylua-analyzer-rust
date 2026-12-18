@@ -2,6 +2,7 @@
 mod test {
     use crate::DiagnosticCode;
     use crate::VirtualWorkspace;
+    use crate::check;
 
     // 函数字段及其别名都必须拒绝把异步函数传给同步回调参数.
     #[test]
@@ -371,9 +372,8 @@ mod test {
             N:self_typed(function() w5() end)
             N.self_typed(N, function() w6() end)
         "#;
-        let diags = crate::check::test::check_source(source);
-        let reported =
-            crate::check::test::texts_by_code(source, &diags, DiagnosticCode::AwaitInSync);
+        let diags = check::test::check_source(source);
+        let reported = check::test::texts_by_code(source, &diags, DiagnosticCode::AwaitInSync);
         assert_eq!(reported, Vec::<&str>::new(), "{diags:#?}");
     }
 
@@ -427,9 +427,8 @@ mod test {
             Q:explicit_self(a7)
             Q.explicit_self(Q, a8)
         "#;
-        let diags = crate::check::test::check_source(source);
-        let mut reported =
-            crate::check::test::texts_by_code(source, &diags, DiagnosticCode::AwaitInSync);
+        let diags = check::test::check_source(source);
+        let mut reported = check::test::texts_by_code(source, &diags, DiagnosticCode::AwaitInSync);
         reported.sort();
         assert_eq!(
             reported,
