@@ -2941,10 +2941,6 @@ pub(crate) fn signature_returns(
         })
         .collect();
     let mut rows = TypeShell::None;
-    // A `return` whose value the shell cannot type (a std call such as `os.getenv(k)`) makes the
-    // whole result unknown, so callers fall back to the VM instead of trusting the other returns
-    // alone (`if v == nil then return nil end return v` must not become `nil`).
-    let mut has_unknown_row = false;
     for ret in returns {
         let exprs: Vec<_> = ret.get_expr_list().collect();
         let mut slots = Vec::with_capacity(exprs.len());
@@ -2968,11 +2964,14 @@ pub(crate) fn signature_returns(
         } else {
             TypeShell::Multi(slots)
         };
-        has_unknown_row |= row.is_unknown();
+        // A `return` whose value the shell cannot type (a std call such as `os.getenv(k)`) makes
+        // the whole result unknown, so callers fall back to the VM instead of trusting the other
+        // returns alone (`if v == nil then return nil end return v` must not become `nil`).
+        if row.is_unknown() {
+            rows = TypeShell::None;
+            break;
+        }
         rows.merge(row);
-    }
-    if has_unknown_row {
-        rows = TypeShell::None;
     }
     // When there is no explicit return annotation and the body cannot infer a type, keep member returns from class-field declarations.
     if rows.is_unknown() {
@@ -3507,7 +3506,7 @@ fn expr_type_node(
         LuaExpr::BinaryExpr(binary) => {
             let op = binary.get_op_token().map(|token| token.get_op());
             match op {
-                Some(op @ (BinaryOperator::OpOr | BinaryOperator::OpAnd)) => {
+                Some(BinaryOperator::OpOr) | Some(BinaryOperator::OpAnd) => {
                     if let Some((left, right)) = binary.get_exprs() {
                         // Literal booleans decide the branch statically:
                         // `true and x` / `false or x` are x; `false and x` /
@@ -3516,11 +3515,13 @@ fn expr_type_node(
                         // expressions elsewhere.
                         if let Some(value) = literal_bool_value(&left) {
                             match (op, value) {
-                                (BinaryOperator::OpAnd, true) | (BinaryOperator::OpOr, false) => {
+                                (Some(BinaryOperator::OpAnd), true)
+                                | (Some(BinaryOperator::OpOr), false) => {
                                     return expr_type(db, facts, file, config, right)
                                         .first_result();
                                 }
-                                (BinaryOperator::OpAnd, false) | (BinaryOperator::OpOr, true) => {
+                                (Some(BinaryOperator::OpAnd), false)
+                                | (Some(BinaryOperator::OpOr), true) => {
                                     return TypeShell::Primitive(PrimitiveType::Boolean);
                                 }
                                 _ => {}
@@ -3529,15 +3530,18 @@ fn expr_type_node(
 
                         let left_may_self_refer = is_plain_read(&left);
                         let left = expr_type(db, facts, file, config, left).first_result();
-                        let right = expr_type(db, facts, file, config, right).first_result();
                         // An unknown name or index read is the empty set, the identity that lets
                         // `a = a or 1` converge. Any other unknown left operand (a call the shell
                         // cannot resolve, an inner logical result), and an unknown right one,
                         // means the shell cannot tell what passes, so the result is unknown.
-                        if right.is_unknown() || (!left_may_self_refer && left.is_unknown()) {
+                        if left.is_unknown() && !left_may_self_refer {
                             return TypeShell::None;
                         }
-                        let mut shell = logical_left_part(&left, op == BinaryOperator::OpOr);
+                        let right = expr_type(db, facts, file, config, right).first_result();
+                        if right.is_unknown() {
+                            return TypeShell::None;
+                        }
+                        let mut shell = logical_left_part(&left, op == Some(BinaryOperator::OpOr));
                         shell.merge(right);
                         return shell;
                     }
@@ -3590,7 +3594,7 @@ fn expr_type_node(
 }
 
 /// `#x`: an integer for a string or a table without a metatable of its own (a named type may
-/// declare `__len`, which the VM resolves). `#nil` raises, so a nil candidate adds nothing.
+/// declare `__len`, which the VM resolves). `#nil` raises, so a nil member adds nothing.
 fn length_type(operand: &TypeShell) -> TypeShell {
     let mut lengthy = false;
     for member in operand.members() {
@@ -3624,7 +3628,7 @@ fn is_plain_read(expr: &LuaExpr) -> bool {
 }
 
 /// The left operand's values that a logical operator yields: its truthy ones for `or`,
-/// its falsy ones for `and` (the right operand covers the rest). Candidates whose
+/// its falsy ones for `and` (the right operand covers the rest). Members whose
 /// truthiness the shell cannot tell (named types, generics) are kept whole.
 fn logical_left_part(left: &TypeShell, truthy: bool) -> TypeShell {
     let mut shell = TypeShell::None;
@@ -3950,7 +3954,7 @@ fn expr_type_call(
                         if docs.generic_params.iter().any(|p| &p.name == name))
                 };
                 for slot in &mut slots {
-                    // Unknown is an empty shell, which a union merge drops: `V?` would read as
+                    // A union merge drops unknown (`None`): `V?` would read as
                     // `nil` and `V|false` as `false`. An unbound member makes the slot unknown.
                     *slot = if slot.any(is_own_generic) {
                         TypeShell::None

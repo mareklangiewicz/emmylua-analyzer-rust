@@ -957,13 +957,13 @@ fn test_expr_logic_and_comparison() {
     assert!(a_shell == TypeShell::Primitive(PrimitiveType::String));
     let d = decl_local(&facts, "d");
     let d_shell = db.analysis().decl_type(fid, d).expect("d");
-    assert_eq!(d_shell.members().len(), 2, "{d_shell:?}");
-    for part in [
-        TypeShell::Literal(LiteralShell::Boolean(false)),
-        TypeShell::Primitive(PrimitiveType::String),
-    ] {
-        assert!(d_shell.members().contains(&part), "{d_shell:?}");
-    }
+    assert_eq!(
+        d_shell,
+        TypeShell::Union(vec![
+            TypeShell::Literal(LiteralShell::Boolean(false)),
+            TypeShell::Primitive(PrimitiveType::String),
+        ])
+    );
     assert_primitive(
         &db.analysis().decl_type(fid, b).expect("b"),
         PrimitiveType::Boolean,

@@ -188,9 +188,11 @@ impl TypeShell {
             return;
         }
 
-        let current = std::mem::replace(self, TypeShell::None);
-        let mut members = Vec::new();
-        collect_union_members(current, &mut members);
+        // A union's members are already flat and distinct: only the new ones need checking.
+        let mut members = match std::mem::replace(self, TypeShell::None) {
+            TypeShell::Union(members) => members,
+            other => vec![other],
+        };
         collect_union_members(shell, &mut members);
         *self = type_shell_from_union_members(members);
     }
@@ -260,32 +262,23 @@ impl TypeShell {
                     for value in base.members() {
                         match value {
                             TypeShell::Tuple(types) => {
-                                if let Some(slot) = types.get(index) {
-                                    out.merge(slot.clone());
-                                }
+                                out.merge(types.get(index).cloned().unwrap_or(TypeShell::None))
                             }
                             other => out.merge(other.clone()),
                         }
                     }
                 }
                 TypeShell::Repeat(base) => out.merge(TypeShell::clone(base)),
-                TypeShell::Multi(slots) => {
-                    let Some(last) = slots.len().checked_sub(1) else {
-                        continue;
-                    };
-                    if index < last {
-                        out.merge(slots[index].clone().first_result());
-                        continue;
+                TypeShell::Multi(slots) => out.merge(match slots.split_last() {
+                    None => TypeShell::None,
+                    Some((tail, head)) if index >= head.len() && tail.is_value_list() => {
+                        tail.result_slot(index - head.len())
                     }
-                    let tail = &slots[last];
-                    if tail.is_value_list() {
-                        out.merge(tail.result_slot(index - last));
-                    } else if index == last {
-                        out.merge(tail.clone());
-                    } else {
-                        out.merge(TypeShell::Primitive(PrimitiveType::Nil));
-                    }
-                }
+                    Some(_) => match slots.get(index) {
+                        Some(slot) => slot.clone().first_result(),
+                        None => TypeShell::Primitive(PrimitiveType::Nil),
+                    },
+                }),
                 _ => {}
             }
         }
