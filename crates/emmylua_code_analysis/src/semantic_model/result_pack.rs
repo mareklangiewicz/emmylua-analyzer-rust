@@ -16,6 +16,23 @@ pub(crate) fn can_expand_results(expr: &LuaExpr) -> bool {
             if matches!(literal.get_literal(), Some(LuaLiteralToken::Dots(_))))
 }
 
+/// Whether nothing says how many values `expr` gives: a call that no known signature answers
+/// (the callee is `any`, a bare `function`, from an unresolved module). The call's own type
+/// cannot tell, since `fun(): any` gives `any` too, and exactly one.
+pub(crate) fn result_count_unknown(
+    model: &SemanticModel<'_>,
+    expr: &LuaExpr,
+    ty: &LuaType,
+) -> bool {
+    let LuaExpr::CallExpr(call) = expr else {
+        return false;
+    };
+    matches!(ty, LuaType::Unknown | LuaType::Any)
+        && call
+            .get_prefix_expr()
+            .is_some_and(|callee| model.callable_candidates_for_expr(&callee).is_empty())
+}
+
 pub(crate) struct ResultPack {
     rows: Vec<ResultRow>,
 }
@@ -41,7 +58,13 @@ impl ResultPack {
     pub(crate) fn from_expr(model: &SemanticModel<'_>, expr: &LuaExpr) -> Self {
         let ty = model.type_of_expr_at(expr.get_syntax_id(), expr.get_range().start());
         let resolve_aliases = matches!(expr, LuaExpr::CallExpr(_));
-        Self::from_type(&ty, resolve_aliases.then_some(model))
+        let mut pack = Self::from_type(&ty, resolve_aliases.then_some(model));
+        if result_count_unknown(model, expr, &ty) {
+            for row in &mut pack.rows {
+                row.repeated = Some(ty.clone());
+            }
+        }
+        pack
     }
 
     /// The longest fixed prefix and the maximum result count, which may be unbounded.

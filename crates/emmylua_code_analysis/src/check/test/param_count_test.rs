@@ -520,3 +520,74 @@ fn test_prefix_variadic_type_takes_any_count() {
         );
     }
 }
+
+/// A last call whose callee has no known signature may give any number of values, so it cannot
+/// prove that one is missing (#120). One known value, or one written too many, still reports.
+#[test]
+fn test_call_of_unknown_callee_does_not_prove_a_missing_value() {
+    for (call, clean) in [
+        ("any_fn()", true),
+        ("any_fn.member()", true),
+        ("any_fn:method()", true),
+        ("mod.get()", true),
+        ("bare_fn()", true),
+        ("undefined_fn()", true),
+        ("many()", true),
+        // Exactly one value.
+        ("one()", false),
+        ("(any_fn())", false),
+        ("(mod.get())", false),
+        ("any_fn", false),
+    ] {
+        for (code, body) in [
+            (DiagnosticCode::MissingReturnValue, format!("return {call}")),
+            (
+                DiagnosticCode::MissingParameter,
+                format!("two({call})\nreturn '', ''"),
+            ),
+        ] {
+            let source = format!(
+                r#"
+            local mod = require("no.such")
+            ---@param a integer
+            ---@param b integer
+            local function two(a, b) return a, b end
+            ---@param any_fn any
+            ---@param bare_fn function
+            ---@param one fun(): any
+            ---@param many fun(): any...
+            ---@return string, string
+            local function f(any_fn, bare_fn, one, many)
+                {body}
+            end
+            return {{ f, mod, two }}
+            "#
+            );
+            let diagnostics = check_source(&source);
+            let count = count_by_code(&diagnostics, code);
+            assert_eq!(count == 0, clean, "{body}: {diagnostics:?}");
+        }
+    }
+
+    for (call, count) in [
+        ("two(1, 2, any_fn())", 1),
+        ("two(any_fn(), 2, 3)", 1),
+        ("two(any_fn(), 2)", 0),
+        ("two(1, any_fn())", 0),
+    ] {
+        let source = format!(
+            "---@param a integer\n---@param b integer\nlocal function two(a, b) return a, b end\n---@param any_fn any\nlocal function f(any_fn) {call} end\nreturn f"
+        );
+        let diagnostics = check_source(&source);
+        assert_eq!(
+            count_by_code(&diagnostics, DiagnosticCode::RedundantParameter),
+            count,
+            "{call}: {diagnostics:?}"
+        );
+        assert_eq!(
+            count_by_code(&diagnostics, DiagnosticCode::MissingParameter),
+            0,
+            "{call}: {diagnostics:?}"
+        );
+    }
+}

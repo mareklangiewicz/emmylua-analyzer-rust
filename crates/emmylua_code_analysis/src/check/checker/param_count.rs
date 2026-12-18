@@ -16,6 +16,7 @@ use crate::semantic_model::SemanticModel;
 use crate::semantic_model::infer::call_alignment::CallAlignment;
 use crate::semantic_model::infer::unify::{self, TplBindings};
 use crate::semantic_model::infer::vm::InferVm;
+use crate::semantic_model::result_pack::result_count_unknown;
 use crate::semantic_model::type_eval::with_expanded_alias;
 use crate::{
     AsyncState, FileId, LuaFunctionType, LuaGenericType, LuaMemberKey, LuaType, SemanticId,
@@ -543,9 +544,14 @@ pub(super) fn expanded_arg_range(
             max: variadic.get_max_len().map(|len| base + len),
         };
     }
+    // A last call with an unknown callee may fill any number of the slots after it.
+    let open_ended = args.last().is_some_and(|last| {
+        let ty = semantic_model.type_of_expr(last.get_syntax_id());
+        result_count_unknown(semantic_model, last, &ty)
+    });
     ArgCountRange {
         min: args.len(),
-        max: Some(args.len()),
+        max: (!open_ended).then_some(args.len()),
     }
 }
 
