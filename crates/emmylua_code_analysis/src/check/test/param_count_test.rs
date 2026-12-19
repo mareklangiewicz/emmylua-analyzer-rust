@@ -591,3 +591,72 @@ fn test_call_of_unknown_callee_does_not_prove_a_missing_value() {
         );
     }
 }
+
+/// A last call that gives one of several rows of values counts as a `return` counts it: an
+/// error must hold for every row, not for the union taken as one value (#129).
+#[test]
+fn test_last_call_with_several_return_rows_counts_each_row() {
+    for (call, missing) in [
+        // Two or three values. An argument that starts within the params is never redundant.
+        ("two(either(true))", 0),
+        ("two(rows())", 0),
+        ("two(1, rows())", 0),
+        ("two(aliased())", 0),
+        ("three(rows())", 0),
+        ("four(rows())", 1),
+        ("four(1, rows())", 0),
+        ("one(rows())", 0),
+        // One value or two.
+        ("two(maybe())", 0),
+        ("one(maybe())", 0),
+        ("three(maybe())", 1),
+        // Not last, or in parentheses: one value.
+        ("two((rows()))", 1),
+        ("two(rows(), 2)", 0),
+        // A single row.
+        ("two(pair())", 0),
+        ("two(single())", 1),
+    ] {
+        let source = format!(
+            r#"
+            ---@alias Rows (fun(): integer, integer)|(fun(): integer, integer, integer)
+            ---@param a integer
+            local function one(a) return a end
+            ---@param a integer
+            ---@param b integer
+            local function two(a, b) return a, b end
+            ---@param a integer
+            ---@param b integer
+            ---@param c integer
+            local function three(a, b, c) return a, b, c end
+            ---@param a integer
+            ---@param b integer
+            ---@param c integer
+            ---@param d integer
+            local function four(a, b, c, d) return a, b, c, d end
+            local function either(c)
+                if c then return 1, 2, 3 end
+                return 1, 2
+            end
+            ---@param rows (fun(): integer, integer)|(fun(): integer, integer, integer)
+            ---@param aliased Rows
+            ---@param maybe (fun(): integer)|(fun(): integer, integer)
+            ---@param pair fun(): integer, integer
+            ---@param single fun(): integer
+            local function f(rows, aliased, maybe, pair, single)
+                {call}
+            end
+            return {{ f, one, two, three, four, either }}
+            "#
+        );
+        let diagnostics = check_source(&source);
+        assert_eq!(
+            (
+                count_by_code(&diagnostics, DiagnosticCode::MissingParameter),
+                count_by_code(&diagnostics, DiagnosticCode::RedundantParameter),
+            ),
+            (missing, 0),
+            "{call}: {diagnostics:?}"
+        );
+    }
+}

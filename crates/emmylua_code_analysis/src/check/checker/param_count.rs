@@ -16,7 +16,7 @@ use crate::semantic_model::SemanticModel;
 use crate::semantic_model::infer::call_alignment::CallAlignment;
 use crate::semantic_model::infer::unify::{self, TplBindings};
 use crate::semantic_model::infer::vm::InferVm;
-use crate::semantic_model::result_pack::result_count_unknown;
+use crate::semantic_model::result_pack::{ResultPack, can_expand_results};
 use crate::semantic_model::type_eval::with_expanded_alias;
 use crate::{
     AsyncState, FileId, LuaFunctionType, LuaGenericType, LuaMemberKey, LuaType, SemanticId,
@@ -531,53 +531,54 @@ impl ArgCountRange {
     }
 }
 
+/// Only the last argument can expand, and it is counted as a `return` counts its last expression:
+/// a count error must hold for every row of results the call may give.
 pub(super) fn expanded_arg_range(
     semantic_model: &SemanticModel<'_>,
     args: &[LuaExpr],
 ) -> ArgCountRange {
-    let base = args.len().saturating_sub(1);
-    if let Some(last) = args.last()
-        && let Some(variadic) = last_arg_variadic(semantic_model, last)
-    {
+    let Some((last, prefix)) = args.split_last() else {
         return ArgCountRange {
-            min: base + variadic.get_min_len().unwrap_or(0),
-            max: variadic.get_max_len().map(|len| base + len),
+            min: 0,
+            max: Some(0),
+        };
+    };
+    if !can_expand_results(last) {
+        return ArgCountRange {
+            min: args.len(),
+            max: Some(args.len()),
         };
     }
-    // A last call with an unknown callee may fill any number of the slots after it.
-    let open_ended = args.last().is_some_and(|last| {
-        let ty = semantic_model.type_of_expr(last.get_syntax_id());
-        result_count_unknown(semantic_model, last, &ty)
-    });
+    let results = match declared_variadic_return(semantic_model, last) {
+        Some(declared) => ResultPack::from_type(&declared, Some(semantic_model)),
+        None => ResultPack::from_expr(semantic_model, last),
+    };
     ArgCountRange {
-        min: args.len(),
-        max: (!open_ended).then_some(args.len()),
+        min: prefix.len() + results.min_len(),
+        max: results.bounds().1.map(|max| prefix.len() + max),
     }
 }
 
-/// Multi-return type of the trailing argument; falls back to the callee declaration doc return type when VM inference fails.
-fn last_arg_variadic(semantic_model: &SemanticModel<'_>, expr: &LuaExpr) -> Option<VariadicType> {
-    let ty = semantic_model.type_of_expr(expr.get_syntax_id());
-    if let LuaType::Variadic(variadic) = &ty {
-        return Some(variadic.as_ref().clone());
-    }
-    if !matches!(ty, LuaType::Unknown) {
-        return None;
-    }
+/// The multi-return the callee declares, for a call whose own type inference failed.
+fn declared_variadic_return(semantic_model: &SemanticModel<'_>, expr: &LuaExpr) -> Option<LuaType> {
     let LuaExpr::CallExpr(inner_call) = expr else {
         return None;
     };
+    let ty = semantic_model.type_of_expr_at(expr.get_syntax_id(), expr.get_range().start());
+    if !matches!(ty, LuaType::Unknown) {
+        return None;
+    }
     let callee = inner_call.get_prefix_expr()?;
     let candidates = param_type_check::callable_candidates(semantic_model, &callee);
     for func in candidates {
-        if let LuaType::Variadic(variadic) = func.get_ret() {
-            return Some(variadic.as_ref().clone());
+        if func.get_ret().is_variadic() {
+            return Some(func.get_ret().clone());
         }
     }
     // Candidate signatures project `---@return T...` to Unknown (TypeShell has no Variadic yet);
     // look directly at doc return nodes and fall back to an unbounded variadic expansion.
     if callee_has_variadic_doc_return(semantic_model, &callee).unwrap_or(false) {
-        return Some(VariadicType::Base(LuaType::Any));
+        return Some(LuaType::Variadic(VariadicType::Base(LuaType::Any).into()));
     }
     None
 }
