@@ -122,6 +122,16 @@ jobs:
           printf '%s' "$CONFIG" > config.json
           props=()
           for p in $PROPS; do props+=(-p "$p"); done
+          # A stalled clone ends after 2 minutes and is tried again: one tree's network must not fail the run.
+          git_retry() {
+            local n
+            for n in 1 2 3; do
+              timeout 120 git "$@" < /dev/null && return
+              echo "git $* failed (try $n of 3)" >&2
+              sleep $((n * 5))
+            done
+            return 1
+          }
           echo "$TREES" | jq -c --argjson n "$CHUNKS" --argjson k "$CHUNK" \
             'to_entries[] | select(.key % $n == $k) | .value' |
           while read -r tree; do
@@ -131,10 +141,10 @@ jobs:
             sub=$(jq -r '.path // ""' <<< "$tree")
             dir="$PWD/trees/$name"
             git init -q "$dir"
-            git -C "$dir" fetch -q --depth 1 "$url" "$commit"
+            git_retry -C "$dir" fetch -q --depth 1 "$url" "$commit"
             git -C "$dir" checkout -q FETCH_HEAD
             # Submodules are part of the tree a user installs (lazy.nvim inits them); the commit pins them.
-            git -C "$dir" submodule update -q --init --recursive --depth 1
+            git_retry -C "$dir" submodule update -q --init --recursive --depth 1
             git -C "$dir" rev-parse HEAD > "out/$name.head"
             root="$dir${sub:+/$sub}"
             printf '%s' "$root" > "out/$name.root"
