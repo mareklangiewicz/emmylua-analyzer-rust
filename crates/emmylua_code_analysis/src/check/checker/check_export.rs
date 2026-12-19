@@ -10,7 +10,7 @@ use crate::DiagnosticCode;
 use crate::semantic_db::def::{ModuleExport, SemanticId};
 use crate::semantic_db::facts::FileFacts;
 use crate::semantic_model::SemanticModel;
-use crate::semantic_model::member::{index_signature_type, member_key_type};
+use crate::semantic_model::member::index_signature_for_key;
 use crate::{FileId, InFiled, LuaMemberKey, LuaType};
 
 use super::{CheckContext, Checker};
@@ -187,9 +187,7 @@ fn admits_by_index_signature(
     key: &LuaMemberKey,
 ) -> bool {
     matches!(prefix_ty, LuaType::Ref(_) | LuaType::Def(_))
-        && member_key_type(key).is_some_and(|key_ty| {
-            index_signature_type(semantic_model, prefix_ty, &key_ty).is_some()
-        })
+        && index_signature_for_key(semantic_model, prefix_ty, key).is_some()
 }
 
 /// The table literal a module exports (`return { ... }` / `local M = {}; return M`), whatever type

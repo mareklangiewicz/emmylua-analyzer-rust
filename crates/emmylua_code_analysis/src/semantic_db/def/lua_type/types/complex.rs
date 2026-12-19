@@ -702,6 +702,24 @@ impl LuaType {
         }
     }
 
+    /// This type without what a guard proved about an array's length: for a value stored where the
+    /// guard no longer holds.
+    pub(crate) fn without_array_len(self) -> LuaType {
+        match &self {
+            LuaType::Array(array) if *array.get_len() != LuaArrayLen::None => LuaType::Array(
+                LuaArrayType::from_base_type(array.get_base().clone()).into(),
+            ),
+            LuaType::Union(union)
+                if union.iter().any(|ty| {
+                    matches!(ty, LuaType::Array(array) if *array.get_len() != LuaArrayLen::None)
+                }) =>
+            {
+                LuaType::union(union.iter().cloned().map(LuaType::without_array_len))
+            }
+            _ => self,
+        }
+    }
+
     /// Keep only the union components accepted by `keep` and rebuild a
     /// canonical union. Returns `self` unchanged when nothing is filtered, so
     /// no-op narrowing does not allocate.
@@ -1412,6 +1430,33 @@ pub enum LuaArrayLen {
     Min(i64),
 }
 
+impl LuaArrayLen {
+    /// This bound after a further guard. A known minimum outlives an upper bound: only a minimum
+    /// proves that an element exists. An upper bound below it means the array has shrunk since.
+    pub(crate) fn refined_by(&self, guard: &Self) -> Self {
+        match (self, guard) {
+            (Self::Min(known), Self::Min(min)) => Self::Min(*known.max(min)),
+            (Self::Min(known), Self::Max(max)) if max < known => guard.clone(),
+            (Self::Min(_), _) | (_, Self::None) => self.clone(),
+            _ => guard.clone(),
+        }
+    }
+
+    /// What holds where two paths meet: only what both prove.
+    pub(crate) fn common_with(&self, other: &Self) -> Self {
+        match (self, other) {
+            (Self::Min(a), Self::Min(b)) => Self::Min(*a.min(b)),
+            (Self::Max(a), Self::Max(b)) => Self::Max(*a.max(b)),
+            _ => Self::None,
+        }
+    }
+
+    /// Whether the element at `index` (1-based) must exist. An upper bound permits an empty array.
+    pub(crate) fn proves_index(&self, index: i64) -> bool {
+        matches!(self, Self::Min(min) if index > 0 && index <= *min)
+    }
+}
+
 impl LuaArrayType {
     pub fn new(base: LuaType, len: LuaArrayLen) -> Self {
         Self {
@@ -1556,7 +1601,7 @@ mod tests {
 
     use rustc_hash::FxBuildHasher;
 
-    use crate::{LuaArrayType, LuaMultiLineUnion, LuaObjectType, LuaType};
+    use crate::{LuaArrayLen, LuaArrayType, LuaMultiLineUnion, LuaObjectType, LuaType};
 
     fn array(base: LuaType) -> LuaType {
         LuaType::Array(LuaArrayType::from_base_type(base).into())
@@ -1570,6 +1615,73 @@ mod tests {
         let hash = FxBuildHasher.hash_one(&array);
         assert_eq!(array, equal);
         assert_eq!(FxBuildHasher.hash_one(&equal), hash);
+    }
+
+    #[test]
+    fn array_len_bounds_combine() {
+        use LuaArrayLen::{Max, Min, None};
+        // (known, guard, the known bound refined by the guard, what two paths with them share)
+        for (known, guard, refined, common) in [
+            (None, None, None, None),
+            (None, Min(2), Min(2), None),
+            (None, Max(2), Max(2), None),
+            (Min(2), None, Min(2), None),
+            (Min(2), Min(1), Min(2), Min(1)),
+            (Min(1), Min(2), Min(2), Min(1)),
+            (Min(2), Max(5), Min(2), None),
+            (Min(2), Max(2), Min(2), None),
+            (Min(2), Max(1), Max(1), None),
+            (Max(5), None, Max(5), None),
+            (Max(5), Min(2), Min(2), None),
+            (Max(5), Max(3), Max(3), Max(5)),
+            (Max(3), Max(5), Max(5), Max(5)),
+        ] {
+            assert_eq!(
+                known.refined_by(&guard),
+                refined,
+                "{known:?} refined by {guard:?}"
+            );
+            assert_eq!(
+                known.common_with(&guard),
+                common,
+                "{known:?} with {guard:?}"
+            );
+            assert_eq!(
+                guard.common_with(&known),
+                common,
+                "{guard:?} with {known:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_minimum_length_proves_an_element() {
+        use LuaArrayLen::{Max, Min, None};
+        for (len, index, proved) in [
+            (Min(2), -1, false),
+            (Min(2), 0, false),
+            (Min(2), 1, true),
+            (Min(2), 2, true),
+            (Min(2), 3, false),
+            (Min(0), 1, false),
+            (Max(2), 1, false),
+            (None, 1, false),
+        ] {
+            assert_eq!(len.proves_index(index), proved, "{len:?} at {index}");
+        }
+    }
+
+    #[test]
+    fn a_stored_array_forgets_its_length() {
+        let bounded =
+            LuaType::Array(LuaArrayType::new(LuaType::String, LuaArrayLen::Min(1)).into());
+        let plain = array(LuaType::String);
+        assert_eq!(bounded.clone().without_array_len(), plain);
+        assert_eq!(
+            LuaType::union(vec![bounded, LuaType::Nil]).without_array_len(),
+            LuaType::union(vec![plain, LuaType::Nil])
+        );
+        assert_eq!(LuaType::String.without_array_len(), LuaType::String);
     }
 
     #[test]

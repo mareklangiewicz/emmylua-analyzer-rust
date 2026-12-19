@@ -99,8 +99,11 @@ At a `Multiple` antecedent:
    no write to, guard on, or cast of the member (`member_branch_is_pure`, 6586): skip the merge
    and continue at the common node.
 2. Else trace each branch with a clone of `visited` and `path`, and `merge_types` the results.
-   `None` (cycle, unknown node) is skipped; a `never` branch is not filtered out (the decl walk
-   filters it).
+   `None` (cycle, unknown node) is skipped; a `never` branch adds nothing (`merge_types` drops
+   it, as the decl walk does).
+   A branch straight from a literal condition that never goes that way (`1` being falsy in
+   `a and 1 or b`) is dropped first (`live_branches`). An array keeps only the length bound that
+   every branch proves (`merge_types`).
 
 Assumptions:
 - **M1.** Every branch's answer is about the same subject. True by construction inside one trace,

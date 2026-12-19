@@ -58,13 +58,15 @@ impl ResultPack {
     pub(crate) fn from_expr(model: &SemanticModel<'_>, expr: &LuaExpr) -> Self {
         let ty = model.type_of_expr_at(expr.get_syntax_id(), expr.get_range().start());
         let resolve_aliases = matches!(expr, LuaExpr::CallExpr(_));
-        let mut pack = Self::from_type(&ty, resolve_aliases.then_some(model));
         if result_count_unknown(model, expr, &ty) {
-            for row in &mut pack.rows {
-                row.repeated = Some(ty.clone());
-            }
+            return Self {
+                rows: vec![ResultRow {
+                    fixed: vec![ty.clone()],
+                    repeated: Some(ty),
+                }],
+            };
         }
-        pack
+        Self::from_type(&ty, resolve_aliases.then_some(model))
     }
 
     /// The longest fixed prefix and the maximum result count, which may be unbounded.

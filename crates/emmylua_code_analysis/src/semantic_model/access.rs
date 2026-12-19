@@ -7,7 +7,7 @@ use crate::check::checker::generic_constraint_mismatch::resolved_call_signatures
 use crate::check::checker::param_count::callable_functions;
 use crate::check::checker::param_type_check::callable_candidates_uncached;
 use crate::semantic_db::facts::member_key_from_index_key;
-use crate::semantic_model::member::{index_signature_type, member_key_type};
+use crate::semantic_model::member::index_signature_for_key;
 use emmylua_parser::LuaIndexKey;
 
 impl<'db> SemanticModel<'db> {
@@ -807,8 +807,7 @@ impl<'db> SemanticModel<'db> {
             }
             // `---@field [string] any` covers the key even without a named member.
             self.member_type(component, &key).is_none()
-                && member_key_type(&key)
-                    .is_none_or(|key_ty| index_signature_type(self, component, &key_ty).is_none())
+                && index_signature_for_key(self, component, &key).is_none()
         })
     }
     /// Resolves member references in index expressions (single member resolution entry point):

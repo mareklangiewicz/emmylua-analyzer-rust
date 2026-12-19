@@ -295,7 +295,9 @@ impl<'a, 'b> BindEngine<'a, 'b> {
                     return Step::Done(current);
                 };
                 match op_token.get_op() {
-                    BinaryOperator::OpAnd => {
+                    op @ (BinaryOperator::OpAnd
+                    | BinaryOperator::OpOr
+                    | BinaryOperator::OpNilCoalescing) => {
                         let pre_right = self.binder.create_branch_label();
                         self.stack.push(Continuation::ThenCond {
                             expr: right,
@@ -310,34 +312,12 @@ impl<'a, 'b> BindEngine<'a, 'b> {
                             binary_expr,
                             left: left.clone(),
                         });
-                        Step::Task(Task::Cond(
-                            left,
-                            current,
-                            pre_right,
-                            self.binder.false_target,
-                        ))
-                    }
-                    BinaryOperator::OpOr | BinaryOperator::OpNilCoalescing => {
-                        let pre_right = self.binder.create_branch_label();
-                        self.stack.push(Continuation::ThenCond {
-                            expr: right,
-                            true_target: self.binder.true_target,
-                            false_target: self.binder.false_target,
-                        });
-                        self.stack.push(Continuation::ThenFinish {
-                            label: pre_right,
-                            default: None,
-                        });
-                        self.stack.push(Continuation::LeftCasts {
-                            binary_expr,
-                            left: left.clone(),
-                        });
-                        Step::Task(Task::Cond(
-                            left,
-                            current,
-                            self.binder.true_target,
-                            pre_right,
-                        ))
+                        let (on_true, on_false) = if op == BinaryOperator::OpAnd {
+                            (pre_right, self.binder.false_target)
+                        } else {
+                            (self.binder.true_target, pre_right)
+                        };
+                        Step::Task(Task::Cond(left, current, on_true, on_false))
                     }
                     _ => self.spawn_children(LuaAst::LuaBinaryExpr(binary_expr), current),
                 }

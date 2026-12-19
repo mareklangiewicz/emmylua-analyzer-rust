@@ -2756,6 +2756,19 @@ mod test {
             // A later, weaker guard keeps the earlier bound.
             ("return #L > 2 and #L ~= 0 and L[3].x", true),
             ("return #L > 0 and #L < 5 and L[1].x", true),
+            // A later guard that contradicts the earlier one: the list has shrunk in between.
+            (
+                "if #L == 0 then return end if #L > 0 then return end return L[1].x",
+                false,
+            ),
+            (
+                "if #L < 2 then return end if #L == 1 then return L[2].x end",
+                false,
+            ),
+            (
+                "if #L < 2 then return end if #L == 1 then return L[1].x end",
+                true,
+            ),
             // Every path proves enough.
             (
                 "if flag then if #L < 1 then return end else if #L < 2 then return end end return L[1].x",
@@ -2812,6 +2825,41 @@ mod test {
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// A length says nothing about the other values the list may hold, or about a later read of a
+    /// field that stored it.
+    #[test]
+    fn test_length_guard_covers_only_the_guarded_array() {
+        for body in [
+            "if #o.r == 0 then o.r = {} end return o.r[1].x",
+            "if #o.r < 1 then return end if flag then o.r = {} end return o.r[1].x",
+            "if #r < 1 then return end A.t = { items = r } end function A.get() return A.t.items[1].x",
+            "if #r < 1 then return end A.t = { r, r } end function A.get() return A.t[1][1].x",
+        ] {
+            let source = format!(
+                r#"
+                ---@class V
+                ---@field x string
+                ---@class O
+                ---@field r V[]
+                local A = {{}}
+                ---@param r V[]
+                ---@param o O
+                ---@param flag boolean
+                function A.set(r, o, flag)
+                    {body}
+                end
+                return A
+                "#
+            );
+            let diagnostics = check_source(&source);
+            assert_eq!(
+                count_by_code(&diagnostics, DiagnosticCode::NeedCheckNil),
+                1,
+                "{body}: {diagnostics:?}"
+            );
+        }
     }
 
     /// Code in a branch its literal condition never takes keeps its types: only a merge drops it.

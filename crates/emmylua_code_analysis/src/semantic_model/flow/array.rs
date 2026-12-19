@@ -9,7 +9,8 @@ use crate::semantic_db::def::{DeclKind, SemanticId};
 use crate::semantic_db::flow::LuaClosureId;
 
 use super::guards::{
-    AssignStep, guarded_on_all_paths, literal_comparison, normalize_condition, unparenthesized,
+    AssignStep, guarded_on_all_paths, length_bounds, literal_comparison, normalize_condition,
+    unparenthesized,
 };
 use super::{SemanticModel, literal_type};
 
@@ -203,10 +204,8 @@ fn nonempty_condition(
     {
         return Some(false);
     }
-    Some(match (op, truthy) {
-        (OpEq, true) | (OpNe, false) | (OpGe, true) | (OpLt, false) => bound > 0,
-        (OpGt, true) | (OpLe, false) => bound >= 0,
-        (OpEq, false) | (OpNe, true) => bound == 0,
-        _ => false,
-    })
+    Some(
+        length_bounds(op, bound, truthy)
+            .is_some_and(|bounds| bounds.iter().any(|len| len.proves_index(1))),
+    )
 }

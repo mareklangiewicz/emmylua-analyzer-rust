@@ -5,7 +5,7 @@ use super::prelude::*;
 use crate::LuaTypeIdentifier;
 use crate::semantic_db::TypeDefList;
 use crate::semantic_db::facts::member_key_from_index_key;
-use crate::semantic_model::member::{index_signature_type, member_key_type};
+use crate::semantic_model::member::index_signature_for_key;
 use crate::semantic_model::signature::needs_rich_doc_type;
 use crate::semantic_model::type_eval::substitute_named_refs;
 use emmylua_parser::{LuaForStat, LuaTableExpr};
@@ -979,7 +979,10 @@ impl<'db> SemanticModel<'db> {
             .member_type
             .insert(key.clone(), cache::CacheEntry::InProgress);
         let revision = self.cache.borrow().revision();
-        let result = self.type_of_member_impl(member);
+        // A member is read anywhere, so it keeps no length a guard proved where it was written.
+        let result = self
+            .type_of_member_impl(member)
+            .map(LuaType::without_array_len);
         let mut cache = self.cache.borrow_mut();
         let entry = cache::CacheEntry::finish(result.clone(), cache.is_complete(revision));
         cache.member_type.insert(key, entry);
@@ -1221,12 +1224,17 @@ impl<'db> SemanticModel<'db> {
             .into_iter()
             .find(|(candidate, _)| candidate == field)?;
         let key = member_key_from_index_key(&key)?;
-        self.expected_key_type(owner, &key, &mut Vec::new())
+        self.expected_key_type(owner, &key)
     }
 
     /// What `key` of a value declared `owner` should hold: its named member, else what an index
     /// signature covering the key gives (`table<string, V>`, `{ [string]: V }`, `---@field [string] V`).
-    pub(crate) fn expected_key_type(
+    pub(crate) fn expected_key_type(&self, owner: &LuaType, key: &LuaMemberKey) -> Option<LuaType> {
+        self.expected_key_type_guarded(owner, key, &mut Vec::new())
+    }
+
+    /// `aliases`: those already expanded on the way here, so a recursive one ends.
+    fn expected_key_type_guarded(
         &self,
         owner: &LuaType,
         key: &LuaMemberKey,
@@ -1237,7 +1245,7 @@ impl<'db> SemanticModel<'db> {
                 let types = union
                     .into_vec()
                     .iter()
-                    .filter_map(|component| self.expected_key_type(component, key, aliases))
+                    .filter_map(|component| self.expected_key_type_guarded(component, key, aliases))
                     .collect::<Vec<_>>();
                 (!types.is_empty()).then(|| LuaType::from_vec(types))
             }
@@ -1253,7 +1261,7 @@ impl<'db> SemanticModel<'db> {
                     Some(_) if aliases.contains(id) => None,
                     Some(target) => {
                         aliases.push(id.clone());
-                        self.expected_key_type(&target, key, aliases)
+                        self.expected_key_type_guarded(&target, key, aliases)
                     }
                     None => self.member_or_index_type(owner, key),
                 }
@@ -1264,7 +1272,7 @@ impl<'db> SemanticModel<'db> {
 
     fn member_or_index_type(&self, owner: &LuaType, key: &LuaMemberKey) -> Option<LuaType> {
         self.member_type(owner, key)
-            .or_else(|| index_signature_type(self, owner, &member_key_type(key)?))
+            .or_else(|| index_signature_for_key(self, owner, key))
     }
 
     /// All members of a prefix type (completion candidates; `@field` + inheritance + runtime values, with generic substitution).

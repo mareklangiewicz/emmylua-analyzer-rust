@@ -1044,7 +1044,7 @@ impl<'db> SemanticModel<'db> {
         }
         // No member of that name: `{ x = function(q) end }` declared `table<string, fun(q: P)>`.
         if infos.is_empty()
-            && let Some(ty) = self.expected_key_type(&owner_ty, &key, &mut Vec::new())
+            && let Some(ty) = self.expected_key_type(&owner_ty, &key)
         {
             out.extend(expand_callable_types_in_model(self, &ty));
         }

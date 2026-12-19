@@ -635,12 +635,22 @@ pub fn member_type(
 }
 
 /// The literal key type an index signature is matched against (`t.x` -> `"x"`, `t[1]` -> `1`).
-pub(crate) fn member_key_type(key: &LuaMemberKey) -> Option<LuaType> {
+fn member_key_type(key: &LuaMemberKey) -> Option<LuaType> {
     match key {
         LuaMemberKey::Name(name) => Some(LuaType::StringConst(name.clone().into())),
         LuaMemberKey::Integer(i) => Some(LuaType::IntegerConst(*i)),
         LuaMemberKey::None => None,
     }
+}
+
+/// What an index signature of `prefix_type` gives for the member `key` (`t.x`, `t[1]`): the step
+/// after a lookup that found no named member.
+pub(crate) fn index_signature_for_key(
+    model: &SemanticModel,
+    prefix_type: &LuaType,
+    key: &LuaMemberKey,
+) -> Option<LuaType> {
+    index_signature_type(model, prefix_type, &member_key_type(key)?)
 }
 
 /// Value type of the first index signature whose key domain accepts `key_type`:
@@ -1527,6 +1537,40 @@ mod tests {
         let fid = db.set_file_content(&uri, Some(source.to_string()));
 
         TestModel { db, file_id: fid }
+    }
+
+    #[test]
+    fn index_signature_answers_a_key_its_domain_accepts() {
+        let mut ws = VirtualWorkspace::new();
+        let file_id = ws.def("---@class Sig\n---@field [string] boolean\n---@field named integer");
+        let cases = [
+            (
+                ws.ty("table<string, integer>"),
+                Some(LuaType::Integer),
+                None,
+            ),
+            (ws.ty("{ [integer]: string }"), None, Some(LuaType::String)),
+            (ws.ty("Sig"), Some(LuaType::Boolean), None),
+        ];
+        let model = ws.analysis.semantic_model(file_id);
+        for (ty, by_name, by_index) in cases {
+            let name = LuaMemberKey::Name("missing".into());
+            assert_eq!(
+                index_signature_for_key(&model, &ty, &name),
+                by_name,
+                "{ty:?}"
+            );
+            let index = LuaMemberKey::Integer(1);
+            assert_eq!(
+                index_signature_for_key(&model, &ty, &index),
+                by_index,
+                "{ty:?}"
+            );
+            assert_eq!(
+                index_signature_for_key(&model, &ty, &LuaMemberKey::None),
+                None
+            );
+        }
     }
 
     /// Named type `@field` members.

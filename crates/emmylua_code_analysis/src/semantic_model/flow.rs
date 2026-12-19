@@ -56,7 +56,8 @@ use crate::semantic_model::infer::vm::{
 };
 use crate::signature::LuaSignatureId;
 use guards::{
-    AssignStep, guarded_on_all_paths, literal_comparison, normalize_condition, unparenthesized,
+    AssignStep, guarded_on_all_paths, length_bounds, literal_comparison, normalize_condition,
+    unparenthesized,
 };
 pub(super) use receiver::LocalTableFlow;
 use receiver::{member_type_after_receiver_assignment, receiver_assignment_keeps_value};
@@ -767,7 +768,8 @@ fn flow_member_value_type(model: &SemanticModel, member: &SemanticId) -> Option<
             .type_of_member(member)
             .map(|ty| apply_field_nullable(model, member, ty))
     } else {
-        Some(apply_field_nullable(model, member, ty))
+        // A length guard held where the literal was built, not wherever the field is read.
+        Some(apply_field_nullable(model, member, ty.without_array_len()))
     }
 }
 
@@ -1938,14 +1940,6 @@ fn logical_truthy_components(ty: &LuaType) -> Vec<LuaType> {
     }
 }
 
-fn array_index_in_known_range(index: i64, len: &LuaArrayLen) -> bool {
-    match len {
-        LuaArrayLen::Min(min) => index > 0 && index <= *min,
-        // An upper bound permits an empty array.
-        LuaArrayLen::Max(_) | LuaArrayLen::None => false,
-    }
-}
-
 /// If the index is an integer constant and the prefix array already has a known length bound on the flow path, return the in-bounds element type.
 /// Also recognizes loop variable indexes like `for i = 1, #arr do arr[i]` (`loop_index`, from
 /// `numeric_for_loop_index`).
@@ -1974,18 +1968,21 @@ fn array_index_with_known_len(
         }
         _ => model.type_of_expr_at(prefix.get_syntax_id(), offset),
     };
-    let components = match prefix_ty {
-        LuaType::Union(union) => union.into_vec(),
-        other => vec![other],
-    };
     // Each array the prefix may hold has to have the element.
     let mut bases = Vec::new();
-    for component in &components {
-        if let LuaType::Array(array) = component {
-            if index.is_some_and(|index| !array_index_in_known_range(index, array.get_len())) {
-                return None;
+    for component in prefix_ty.components() {
+        match component {
+            LuaType::Array(array) => {
+                if index.is_some_and(|index| !array.get_len().proves_index(index)) {
+                    return None;
+                }
+                bases.push(array.get_base().clone());
             }
-            bases.push(array.get_base().clone());
+            // A nil prefix is reported on its own.
+            LuaType::Nil => {}
+            // No length is known for anything else (`o.r = {}` on one path).
+            _ if index.is_some() => return None,
+            _ => {}
         }
     }
     (!bases.is_empty()).then(|| LuaType::from_vec(bases))
@@ -3848,10 +3845,8 @@ enum Narrowing {
         key: LuaMemberKey,
         keep_matching: bool,
     },
-    /// Array-length guards like `#arr == n`: narrow the array length on the path to a known upper bound.
-    ArrayLen(i64),
-    /// Guards like `#arr >= n` / `#arr > n`: narrow the array length on the path to a known lower bound.
-    ArrayMinLen(i64),
+    /// Array-length guards like `#arr == n` / `#arr > n`: the bounds they prove on the path.
+    ArrayLen([LuaArrayLen; 2]),
 }
 
 /// After hitting a base type, apply the path state in program order, earliest guard or cast first:
@@ -3909,24 +3904,12 @@ fn apply_narrowing(model: &SemanticModel, mut ty: LuaType, narrowing: &Narrowing
         Narrowing::MemberTruthy { key, keep_matching } => {
             filter_type_by_member_truthiness(model, ty, key, *keep_matching)
         }
-        Narrowing::ArrayLen(max) => {
-            // A known minimum stays: only it proves that an element exists.
-            if let LuaType::Array(array) = &mut ty
-                && !matches!(array.get_len(), LuaArrayLen::Min(_))
-            {
-                let base = array.get_base().clone();
-                ty = LuaType::Array(Rc::new(LuaArrayType::new(base, LuaArrayLen::Max(*max))));
-            }
-            ty
-        }
-        Narrowing::ArrayMinLen(min) => {
+        Narrowing::ArrayLen(bounds) => {
             if let LuaType::Array(array) = &mut ty {
-                let base = array.get_base().clone();
-                let min = match array.get_len() {
-                    LuaArrayLen::Min(known) => *min.max(known),
-                    LuaArrayLen::Max(_) | LuaArrayLen::None => *min,
-                };
-                ty = LuaType::Array(Rc::new(LuaArrayType::new(base, LuaArrayLen::Min(min))));
+                let len = bounds
+                    .iter()
+                    .fold(array.get_len().clone(), |len, bound| len.refined_by(bound));
+                ty = LuaType::Array(Rc::new(LuaArrayType::new(array.get_base().clone(), len)));
             }
             ty
         }
@@ -5270,7 +5253,7 @@ fn table_literal_index_string(
 }
 
 /// Array-length guards like `#arr == n` / `#arr <= n` / `#arr >= n`:
-/// narrow the array length on the path to a known upper bound (`Max`) or lower bound (`Min`).
+/// narrow the array length on the path to the bounds they prove (`length_bounds`).
 /// `is_subject` tells whether the operand of `#` is the traced local or member.
 fn array_len_condition(
     cond: &LuaExpr,
@@ -5298,27 +5281,11 @@ fn array_len_condition(
         return None;
     }
 
-    match op {
-        BinaryOperator::OpEq if branch_is_true => Some(Narrowing::ArrayMinLen(bound)),
-        BinaryOperator::OpNe if !branch_is_true => Some(Narrowing::ArrayMinLen(bound)),
-        // A length is never negative: "not 0" is "at least 1".
-        BinaryOperator::OpEq | BinaryOperator::OpNe if bound == 0 => {
-            Some(Narrowing::ArrayMinLen(1))
-        }
-        BinaryOperator::OpLe if branch_is_true => Some(Narrowing::ArrayLen(bound)),
-        BinaryOperator::OpLe => match bound.checked_add(1) {
-            Some(next) => Some(Narrowing::ArrayMinLen(next)),
-            // `#arr <= i64::MAX` is always true, so the opposite branch is unreachable: use Never to represent the impossible path.
-            None => Some(Narrowing::Replace(LuaType::Never)),
-        },
-        BinaryOperator::OpLt if branch_is_true => bound.checked_sub(1).map(Narrowing::ArrayLen),
-        BinaryOperator::OpLt => Some(Narrowing::ArrayMinLen(bound)),
-        BinaryOperator::OpGe if branch_is_true => Some(Narrowing::ArrayMinLen(bound)),
-        BinaryOperator::OpGe => bound.checked_sub(1).map(Narrowing::ArrayLen),
-        BinaryOperator::OpGt if branch_is_true => bound.checked_add(1).map(Narrowing::ArrayMinLen),
-        BinaryOperator::OpGt => Some(Narrowing::ArrayLen(bound)),
-        _ => None,
+    // `#arr <= i64::MAX` is always true, so the opposite branch is an impossible path.
+    if op == BinaryOperator::OpLe && !branch_is_true && bound == i64::MAX {
+        return Some(Narrowing::Replace(LuaType::Never));
     }
+    length_bounds(op, bound, branch_is_true).map(Narrowing::ArrayLen)
 }
 
 /// The branches of a merge that can be taken: not those straight from a condition whose literal
@@ -5348,10 +5315,7 @@ fn is_never_taken(model: &SemanticModel, tree: &FlowTree, branch: FlowId) -> boo
     else {
         return false;
     };
-    literal_type(&literal).is_some_and(|ty| {
-        let truthy = !matches!(ty, LuaType::Nil | LuaType::BooleanConst(false));
-        truthy != branch_is_true
-    })
+    condition_branch_unreachable(model, &LuaExpr::LiteralExpr(literal), branch_is_true)
 }
 
 fn is_name_of_decl(model: &SemanticModel, decl: &SemanticId, expr: &LuaExpr) -> bool {
@@ -7252,14 +7216,14 @@ fn walk_decl(
             }
             let mut merged = LuaType::Unknown;
             let branch_mode = TraceMode::MergeBranch;
-            for branch in live_branches(model, tree, branches) {
+            for branch in branches {
                 let mut branch_visited = visited.clone();
                 let mut branch_path = path.clone();
                 if let Some(branch_ty) = trace_decl(
                     model,
                     decl,
                     tree,
-                    branch,
+                    *branch,
                     purpose,
                     branch_mode,
                     &mut branch_visited,
@@ -7609,11 +7573,7 @@ fn merge_types(left: LuaType, right: LuaType) -> LuaType {
                 matches!(existing, LuaType::Array(existing) if existing.get_base() == array.get_base())
             })
         {
-            let len = match (existing.get_len(), array.get_len()) {
-                (LuaArrayLen::Min(a), LuaArrayLen::Min(b)) => LuaArrayLen::Min(*a.min(b)),
-                (LuaArrayLen::Max(a), LuaArrayLen::Max(b)) => LuaArrayLen::Max(*a.max(b)),
-                _ => LuaArrayLen::None,
-            };
+            let len = existing.get_len().common_with(array.get_len());
             *existing = Rc::new(LuaArrayType::new(array.get_base().clone(), len));
             continue;
         }

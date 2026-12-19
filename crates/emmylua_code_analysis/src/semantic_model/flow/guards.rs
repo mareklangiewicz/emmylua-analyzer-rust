@@ -6,8 +6,8 @@ use std::collections::HashSet;
 use emmylua_parser::{BinaryOperator, LuaAstNode, LuaExpr, LuaIndexExpr, UnaryOperator};
 use rowan::TextSize;
 
-use crate::LuaType;
 use crate::semantic_db::flow::{FlowAntecedent, FlowId, FlowNodeKind, FlowTree, LuaClosureId};
+use crate::{LuaArrayLen, LuaType};
 
 use super::{SemanticModel, flow_condition_expr, literal_type};
 
@@ -138,5 +138,75 @@ pub(super) fn literal_comparison(
             Some((value, literal_type(&lit)?, reversed))
         }
         _ => None,
+    }
+}
+
+/// What `#x <op> bound` proves about the length of `x` on its `truthy` branch. Only an exact length
+/// gives two bounds; the minimum comes last, since it is the one that proves an element.
+pub(super) fn length_bounds(
+    op: BinaryOperator,
+    bound: i64,
+    truthy: bool,
+) -> Option<[LuaArrayLen; 2]> {
+    use BinaryOperator::*;
+    use LuaArrayLen::{Max, Min};
+    Some(match (op, truthy) {
+        (OpEq, true) | (OpNe, false) => [Max(bound), Min(bound)],
+        // A length is never negative: "not 0" is "at least 1".
+        (OpEq, false) | (OpNe, true) if bound == 0 => [LuaArrayLen::None, Min(1)],
+        (OpGe, true) | (OpLt, false) => [LuaArrayLen::None, Min(bound)],
+        // Saturating: no array is longer than `i64::MAX`, so that branch is never taken.
+        (OpGt, true) | (OpLe, false) => [LuaArrayLen::None, Min(bound.saturating_add(1))],
+        (OpLe, true) | (OpGt, false) => [Max(bound), LuaArrayLen::None],
+        (OpLt, true) | (OpGe, false) => [Max(bound.checked_sub(1)?), LuaArrayLen::None],
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use emmylua_parser::BinaryOperator::*;
+
+    use super::length_bounds;
+    use crate::LuaArrayLen::{self, Max, Min};
+
+    /// Rows: operator, bound, what the true branch proves, what the false branch proves.
+    #[test]
+    fn length_bounds_read_every_comparison_on_both_branches() {
+        const NO: LuaArrayLen = LuaArrayLen::None;
+        let cases = [
+            (OpEq, 2, Some([Max(2), Min(2)]), None),
+            (OpEq, 0, Some([Max(0), Min(0)]), Some([NO, Min(1)])),
+            (OpNe, 2, None, Some([Max(2), Min(2)])),
+            (OpNe, 0, Some([NO, Min(1)]), Some([Max(0), Min(0)])),
+            (OpGe, 1, Some([NO, Min(1)]), Some([Max(0), NO])),
+            (OpGt, 0, Some([NO, Min(1)]), Some([Max(0), NO])),
+            (OpGt, -1, Some([NO, Min(0)]), Some([Max(-1), NO])),
+            (OpLe, 0, Some([Max(0), NO]), Some([NO, Min(1)])),
+            (OpLt, 1, Some([Max(0), NO]), Some([NO, Min(1)])),
+            (
+                OpGt,
+                i64::MAX,
+                Some([NO, Min(i64::MAX)]),
+                Some([Max(i64::MAX), NO]),
+            ),
+            (
+                OpLe,
+                i64::MAX,
+                Some([Max(i64::MAX), NO]),
+                Some([NO, Min(i64::MAX)]),
+            ),
+            (OpLt, i64::MIN, None, Some([NO, Min(i64::MIN)])),
+            (OpGe, i64::MIN, Some([NO, Min(i64::MIN)]), None),
+            (OpAdd, 1, None, None),
+        ];
+        for (op, bound, on_true, on_false) in cases {
+            assert_eq!(length_bounds(op, bound, true), on_true, "#x {op:?} {bound}");
+            assert_eq!(
+                length_bounds(op, bound, false),
+                on_false,
+                "not #x {op:?} {bound}"
+            );
+        }
     }
 }

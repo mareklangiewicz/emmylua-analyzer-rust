@@ -31,7 +31,7 @@ use crate::semantic_model::flow::{
     ExprCastMode, apply_expr_casts, original_decl_signatures_at, type_of_expr_with_cast,
 };
 use crate::semantic_model::member::{
-    MemberInfo, attached_global_table_member, index_signature_type, member_key_type,
+    MemberInfo, attached_global_table_member, index_signature_for_key, index_signature_type,
     metatable_type, table_const_class_type, table_metatable_index_info, table_owners,
 };
 use crate::semantic_model::type_eval::{
@@ -1472,9 +1472,7 @@ impl<'a> InferVm<'a> {
         }
         // No named member: an index signature covering the key (`table<string, V>`,
         // `---@field [string] V`) types the read as `V`.
-        if let Some(key_ty) = member_key_type(key)
-            && let Some(ty) = index_signature_type(self.model, &owner.ty, &key_ty)
-        {
+        if let Some(ty) = index_signature_for_key(self.model, &owner.ty, key) {
             return Value::plain(ty);
         }
         // A key missing from a known member set reads `nil` (Lua member-index semantics), so
