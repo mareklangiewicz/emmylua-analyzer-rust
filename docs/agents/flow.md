@@ -6,19 +6,19 @@ write), then place the bug in it: name the piece and the assumption it breaks. W
 line numbers are at fork `4f768591`, "main" means upstream main `41366714`. Per-row corpus
 detail (which tree, which line, which build) goes in the tracker issue, not here.
 
-## 1. The read layer picks a subject (`type_of_expr_at_node`, flow.rs:987)
+## 1. The read layer picks a subject (`type_of_expr_at_node`, flow.rs)
 
-An `IndexExpr` read is not one query. The read layer (IndexExpr arm, flow.rs:999–1213) picks
+An `IndexExpr` read is not one query. The read layer (IndexExpr arm, flow.rs) picks
 **one member identity** and traces it, then may replace the result from other sources:
 
-| step | source | where |
-|---|---|---|
-| a | `resolve_member(t.x).member_id`, else `narrowed_member_id` (first `member_infos_with_key` id of the prefix's type, non-union prefixes only) | 1006, 3531 |
-| b | trace that id: `trace_member(id, access = Some(t.x))` when the file has conditions or complex control, else `type_of_member_access_at` | 1012–1028 |
-| c | the resolved id is a runtime member and the prefix is a declared `Ref/Def/Generic`: the **declared field** of the prefix wins, nil dropped when the trace is more specific | 1065–1090 |
-| d | the resolved id is **not** a runtime member, and some runtime member of the owner with that name has a write before `offset` anywhere (`latest_member_assignment`, by position, not by path): **trace that runtime member** with `type_of_member_at`, i.e. `access = None` | 1118–1147 |
-| e | the prefix's type projects a different, more specific member: that wins | 1150–1188 |
-| f | no member id at all: the VM's flow-insensitive type (`type_of_expr_node`) | 1199 |
+| step | source |
+|---|---|
+| a | `resolve_member(t.x).member_id`, else `narrowed_member_id` (first `member_infos_with_key` id of the prefix's type, non-union prefixes only) |
+| b | trace that id: `trace_member(id, access = Some(t.x))` when the file has conditions or complex control, else `type_of_member_access_at` |
+| c | the resolved id is a runtime member and the prefix is a declared `Ref/Def/Generic`: the **declared field** of the prefix wins, nil dropped when the trace is more specific |
+| d | the resolved id is **not** a runtime member, and some runtime member of the owner with that name has a write before `offset` anywhere (`latest_member_assignment`, by position, not by path): **trace that runtime member** with `type_of_member_at`, i.e. `access = None` |
+| e | the prefix's type projects a different, more specific member: that wins |
+| f | no member id at all: the VM's flow-insensitive type (`type_of_expr_node`) |
 
 Every exit passes through `guarded_index_type` (the `guarded` closure, fork 8f94b3fe; on main only
 the tail does).
@@ -34,19 +34,19 @@ Assumptions:
 
 ## 2. The subject: what a member trace tracks
 
-`trace_member(model, member, access, tree, flow_id, visited, path)` (flow.rs:3152) tracks one
-`SemanticId` (`TraceSubject::Member`, cache.rs:244), plus the optional read expression `access`.
+`trace_member(model, member, access, tree, flow_id, visited, path)` (flow.rs) tracks one
+`SemanticId` (`TraceSubject::Member`, cache.rs), plus the optional read expression `access`.
 
 - With `access = Some`, writes are matched both by id and by access path (`member_write_match`,
-  flow.rs:2161: `Exact` / `Invalidates` / `ReplacesOwner` / `Unrelated`), and guards are matched
+  flow.rs: `Exact` / `Invalidates` / `ReplacesOwner` / `Unrelated`), and guards are matched
   syntactically (`same_member_access`).
 - With `access = None`, only a write whose `FlowEffect::AssignMember.member` **equals the id** is
-  seen (`member_write_match` returns `Unrelated` for everything else, 2170–2172).
+  seen (`member_write_match` returns `Unrelated` for everything else).
 
 Assumptions:
 - **S1.** `access = None` is safe because the id names every write to the member. False for a
   runtime member: each write site has its own id (see A1).
-- **S2.** The entry type (`member_entry_type`, 748) is what the member held before any write on
+- **S2.** The entry type (`member_entry_type`) is what the member held before any write on
   the path. With `access = Some` and a `Decl`-owned member, it is the read's flow-insensitive
   type (72c462ea, #41), except in two cases, which keep the old base:
   - the write site is a function statement (`function M:m()`, `defines_a_function`): it defines
@@ -54,32 +54,32 @@ Assumptions:
   - the read's type is a bare `Nil` (or `Unknown`, a re-entered memo): that is the VM's answer for
     a member the owner doesn't declare, not a field type.
 
-  Otherwise `flow_member_value_type` (692): for a runtime member owned by a `Decl`, that is
+  Otherwise `flow_member_value_type`: for a runtime member owned by a `Decl`, that is
   **the member's own written value** (`type_of_member`), a write that hasn't happened on this path.
   Both exceptions were found on the corpus, not by tests: a broader first rule ("written in the
   reading closure", then "the value is a function") added false hits on tuis and lualine (#41).
 
-## 3. Walking back: collecting guards (`trace_member_uncached`, flow.rs:3216)
+## 3. Walking back: collecting guards (`trace_member_uncached`, flow.rs)
 
 From the read's flow node, walk antecedents:
 
 - `Assignment` with an `Exact` write: the result is the written value (with a declared field
   annotation: widened when it fits, else the annotation), finalized with the path's **casts
-  only**: guards met before the write are dropped (3260–3283). `Invalidates`/`ReplacesOwner`:
+  only**: guards met before the write are dropped. `Invalidates`/`ReplacesOwner`:
   the owner's new field or the member's value type.
 - `TrueCondition`/`FalseCondition`: unless `path.ignore_guards` (an assign-target query), push the
-  `Narrowing` from `narrow_member_condition` (4903) onto `PathState.narrowings` (2425).
+  `Narrowing` from `narrow_member_condition` onto `PathState.narrowings`.
 - `TagCast`: push a `CastOp` with the narrowing count when met. A cast of the read's owner
   (`---@cast t T` for `t.x`) pushes `CastOp::Narrow(T's field)`: `finalize` narrows whatever the
   walk ends on to it (`narrow_to`, #114).
 - `Start`/`Unreachable` or no antecedent: the entry type, finalized with the whole path.
 
-`finalize` (3398) applies casts and guards in program order (far to near).
+`finalize` applies casts and guards in program order (far to near).
 
 Assumptions:
 - **G1.** A guard narrows the member's *value*. Guards that narrow the *owner* by a member
   (`MemberTruthy`, `MemberDiscriminant`) go through `apply_narrowing` on the owner's own trace
-  (`filter_type_by_member_truthiness`, 6238).
+  (`filter_type_by_member_truthiness`).
 - **G1b.** Owner narrowing by a member test (`if t.k then`, dropping the components of `t` with
   no `k`) works when `t` is a local, not when it is itself a member (`if a.t.k then`): the
   missing-union-member rule (§6) then reports `a.t.k` as `found nil` inside its own guard.
@@ -88,15 +88,15 @@ Assumptions:
   `fix-runtime-member-writes`, where `a.t` first reads as the union. **Fixed**: the member trace
   had no owner arm; `narrow_member_condition` now turns `<access>.k` into `MemberTruthy`, as
   `direct_narrow_condition` does for a local (test `test_member_test_narrows_a_member_owner`).
-- **G2.** An `Unreachable` node returns the entry type like `Start` (3314). Unlike `walk_decl`,
+- **G2.** An `Unreachable` node returns the entry type like `Start`. Unlike `walk_decl`,
   the member walk has no `TraceMode::MergeBranch`, so a branch that ends at `Unreachable` still
   contributes to a merge. Not yet tied to a bug: note it when placing one.
 
-## 4. Merges (`walk_member`, flow.rs:6652)
+## 4. Merges (`walk_member`, flow.rs)
 
 At a `Multiple` antecedent:
-1. If every branch is a straight line back to one common node (`local_merge_common`, 6400) with
-   no write to, guard on, or cast of the member (`member_branch_is_pure`, 6586): skip the merge
+1. If every branch is a straight line back to one common node (`local_merge_common`) with
+   no write to, guard on, or cast of the member (`member_branch_is_pure`): skip the merge
    and continue at the common node.
 2. Else trace each branch with a clone of `visited` and `path`, and `merge_types` the results.
    `None` (cycle, unknown node) is skipped; a `never` branch adds nothing (`merge_types` drops
@@ -111,19 +111,19 @@ Assumptions:
 - **M2.** Guards distribute over the merge: narrowing each branch, then merging, equals narrowing
   the merge. That is what lets the memo (below) apply guards to a cached merged state.
 
-## 5. The memo (`trace_member` / `trace_decl`, flow.rs:3152 / 2682; `TraceStateKey`, cache.rs:265)
+## 5. The memo (`trace_member` / `trace_decl`, flow.rs; `TraceStateKey`, cache.rs)
 
 Key: `(file, subject, flow node)`. For members, the subject includes `access` (the read's syntax
 id) and `ignore_guards`, so a member entry is reused only by the same read in one query.
 
 - Off for nodes on a cycle (`tree.is_in_cycle`), and when the path holds a `Correlated` narrowing.
 - **The memo holds the state for an empty incoming path.** A query arriving with guards or casts
-  computes (or fetches) that state, then `finalize`s its own path on top (3171–3184, 2715–2729).
+  computes (or fetches) that state, then `finalize`s its own path on top.
 - An entry is `Ready` only if no `InProgress`/`Provisional` entry was read while computing it
   (`is_complete(revision)`); otherwise it is `Provisional`, reused only within the current outer
   query and dropped at its end (`QueryCacheScope`).
 
-On main, the **decl** memo (main flow.rs:2207) has no empty-path split: a hit returns the state
+On main, the **decl** memo (main flow.rs) has no empty-path split: a hit returns the state
 computed with the first query's guards, and a later query's guards are lost. That is upstream
 1360. The member memo on main already has the split.
 
@@ -137,10 +137,10 @@ Assumptions:
 ## 6. After the read: checkers that re-derive member facts
 
 **First: does the checker reach the read layer at all?** §1–5 run only under
-`type_of_expr_at` (types.rs:1591 → `type_of_expr_at_node`, types.rs:1658). Plain `type_of_expr`
-(signature.rs:198) runs the inference VM: a static member read `t.x` there is `IndexMember(Static)`
-(vm.rs:528), the prefix's VM type indexed, with no member trace. Only a dynamic key (vm.rs:518) and
-a call argument (vm.rs:571) re-enter flow. So instrumenting §1 for a checker on the VM path shows
+`type_of_expr_at` (types.rs → `type_of_expr_at_node`, types.rs). Plain `type_of_expr`
+(signature.rs) runs the inference VM: a static member read `t.x` there is `IndexMember(Static)`
+(vm.rs), the prefix's VM type indexed, with no member trace. Only a dynamic key (vm.rs) and
+a call argument (vm.rs) re-enter flow. So instrumenting §1 for a checker on the VM path shows
 nothing fire (#49 looked like this; its cause was the owner's own decl trace, see the table). At fork
 0883e61a, `grep -rn 'type_of_expr_at(' src/check/checker/`: only need_check_nil,
 unnecessary_assert, assign_type_mismatch, call_non_callable, undefined_field,
@@ -149,7 +149,7 @@ the call site); every other checker (unnecessary_if,
 param_type_check, cast_type_mismatch, …) reads member values without flow. Grep again before
 relying on this list.
 
-- `member_missing_in_union` (access.rs:694), used by `param_type_check.rs:838`: for an
+- `member_missing_in_union` (access.rs), used by `param_type_check.rs`: for an
   index-expression argument whose prefix is a union with a component lacking the key, the checker
   reports `found nil` itself. The read's type never contains that `nil`: the read layer takes the
   other components' field type. The fork adds `&& !is_compatible(nil, param)` (upstream 1423).
@@ -226,7 +226,7 @@ saved-type-guard tests.
 | #42 `if not t.x then return end` doesn't narrow on main | §1: one of the two guard sources (trace narrowing, `guarded_index_type`) missed this shape on main 41366714/2c400ee2 | **gone upstream**: #42's repro is clean on main 70dbcf4d, 0.25.1 and fork c60fdcd9 (probe 2026-11-20); no port needed, so the fork commit was never identified |
 | `self.hunk_cache may be nil` (diffs.nvim `runtime/cache.lua`) | §1 step f + A3/X1, **not** a non-optional field: `self` is the un-annotated `local Cache = {}`, not `diffs.Cache`. `resolve_member` finds owner `Decl(Cache)` and no member id; the VM types the missing member `Nil` | 28-line reduction (`---@class diffs.Cache` beside a bare `local Cache`, constructor `setmetatable({ hunk_cache = {} }, Cache)`) reports on main and fork, clean on 0.25.1; instrumented read: `resolved=(None, Decl(Cache))`, `vm-fallback ty=Nil`. Without the constructor the fork reports `undefined-field` only |
 | #114 `---@cast t T` then `t[1]` reads an earlier `t = v`'s field once `t[1]` is written in the function (neovim lsp/util.lua:795; fork, latent upstream) | §3 TagCast: `collect_member_cast` matched only an `IndexExpr` key, so the walk passed an owner cast and reached `ReplacesOwner` at `t = v`. Fixed in 60e4bd20 + 651afbd0: at an owner cast the walk narrows the member's state before the cast by the cast owner's field (ending the walk there, d0d56f72, lost writes before the cast: snacks layout.lua:93; a `nil`-only intersection is no narrowing: conform init.lua:777) | probe grid in #114; corpus ci-c15661c5-1204 (6 lines gone, all agreeing with upstream; none added) |
-| missing union member rule (upstream 1423, #40) | §6 X1: the nil is added by the checker, not by the read | access.rs:694, param_type_check.rs:838 |
+| missing union member rule (upstream 1423, #40) | §6 X1: the nil is added by the checker, not by the read | access.rs, param_type_check.rs |
 | its range on a colon call (which-key `mappings.lua:258:39`) | not flow: `check_arg_pairs` pairs a colon call's receiver with the first argument's range | not traced in this pass |
 | #9 which failing constructor field gets reported flips | doesn't fit the flow walk: files are checked serially, so a flip needs per-process order. Leads: hashbrown containers (randomly seeded) in member collection for the table-vs-class check (`type_check/simple_type.rs`, `member_infos`); C1's order dependence would not flip between runs on its own | not traced |
 

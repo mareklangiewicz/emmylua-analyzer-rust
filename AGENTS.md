@@ -78,6 +78,9 @@ same verdict as a local run:
 3. `gndx emmylua judge`: one CI round (build, test, lint), one CI corpus run of that build, and the diff
    against the corpus base set (`gndx emmylua corpus bases`), tagged against upstream and 0.25.1. PASS = no added hit upstream lacks. A FAIL
    lists the added lines: reduce each one, fix, back to 1.
+   The judge lets removed hits pass, so a commit that makes a diagnostic report less also gets the Correctness stage
+   of `myreview` before step 4, and each shape it must still report goes into neospector's
+   `data/emmylua-corpus/must-report/` as a `--> code: message` line, which the judge checks.
 4. `gndx builds emmylua install --ci --with-gate`, then `gndx gate all` and `gndx nvim dev check emmylua`
    on the Lua repos. Agents run these without asking. After an upstream merge, move the corpus base set
    to the new runs: `gndx emmylua corpus bases --set=…`.

@@ -8,8 +8,10 @@ Issues and specs for this fork live as GitHub issues on **mareklangiewicz/emmylu
 - **Pass `--repo mareklangiewicz/emmylua-analyzer-rust` on every `gh` call.** This clone has two
   remotes (`marek` = fork, `origin` = upstream EmmyLuaLs) and no `gh` default, so a bare
   `gh issue …` can land on upstream. Every command below assumes `R=mareklangiewicz/emmylua-analyzer-rust`.
-- Scope: fork engine work, flagged engine quirks, and the `gndx emmylua` lab, whose code lives in
-  neospector (`~/code/vimstuff/myvi/myspectors/neospector/lua/myemmylab*.lua`, part of myvi).
+- Scope: fork engine work, flagged engine quirks, and the `gndx emmylua` lab, whose code is in two
+  repos: the generic lab (judge, corpus, CI, probe, reduce) in luagnd (`~/code/lua/luagnd/lua/gndx/lab/`), and
+  what it knows of emmylua in neospector (`~/code/vimstuff/myvi/myspectors/neospector/lua/myemmylab*.lua`, part
+  of myvi).
   A lab issue says so in its first line.
 - **A lab issue's location is grepped**: before writing or working one, find the code that emits
   the behaviour (`grep` the message text, read the caller). A handoff's or memory's "it lives in X"
