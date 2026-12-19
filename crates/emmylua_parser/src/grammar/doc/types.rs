@@ -612,6 +612,10 @@ fn bump_dots_before_type(p: &mut LuaDocParser) -> bool {
                 | LuaTokenKind::TkLeftBrace
                 | LuaTokenKind::TkLeftBracket
                 | LuaTokenKind::TkStringTemplateType
+                | LuaTokenKind::TkString
+                | LuaTokenKind::TkInt
+                | LuaTokenKind::TkTrue
+                | LuaTokenKind::TkFalse
         )
 }
 
