@@ -2872,6 +2872,9 @@ mod test {
             ("if #L < 1 then return end return L[#L].x", true),
             ("if #L == 0 then return end return L[(#L)].x", true),
             ("return #L >= 3 and L[#L].x", true),
+            ("return #L == 1 and L[#L].x", true),
+            ("while #L > 0 do local v = L[#L].x L[#L] = nil end", true),
+            ("if #L < 2 then return end L[2] = nil return L[#L].x", true),
             // No proved length of at least 1, a shrink since, or not this list's length.
             ("return L[#L].x", false),
             ("return #L >= 0 and L[#L].x", false),
@@ -2883,6 +2886,8 @@ mod test {
             ("return #L > 0 and L[#L - 1].x", false),
             ("return #L > 0 and other[#L].x", false),
             ("return #other > 0 and L[#other].x", false),
+            // `#L` is 0 exactly when `L[1]` is nil: a nil written there ends the proved length.
+            ("if #L < 1 then return end L[1] = nil return L[#L].x", false),
         ] {
             for list in ["r", "o.r", "o.sub.r"] {
                 let source = format!(

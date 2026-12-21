@@ -27,8 +27,8 @@ pub(super) fn check_value_expr_is_check_expr(value_expr: LuaExpr) -> bool {
 }
 
 /// The lists a statement visibly shrinks (#127): the first argument of each `table.remove(...)`
-/// in `exprs` outside a closure, then each target `list[k]` with a key that is not a constant
-/// and a `nil` value. A call that only gets the list may shrink it too, but is not counted: that
+/// in `exprs` outside a closure, then each target `list[k]` with a key that is not a constant, or
+/// `list[1]` (#124), and a `nil` value. A call that only gets the list may shrink it too, but is not counted: that
 /// would end most length guards (Marek, 2026-12-21).
 pub(super) fn shrunk_lists(
     binder: &FlowBinder<'_>,
@@ -65,8 +65,18 @@ pub(super) fn shrunk_lists(
                 .last()
                 .is_none_or(|last| !matches!(last, LuaExpr::CallExpr(_)) && !is_dots(last)),
         };
+        // A key that is not a constant may be the last one; `L[1]` is nil exactly when `#L` may be 0, which
+        // ends what `L[#L]` relies on (#124). Another constant key leaves the first element, so `#L` stays above 0.
+        let may_shrink = match index_expr.get_index_key() {
+            Some(LuaIndexKey::Expr(_)) => true,
+            Some(LuaIndexKey::Integer(number)) => matches!(
+                number.get_number_value(),
+                NumberResult::Int(1) | NumberResult::Uint(1)
+            ),
+            _ => false,
+        };
         if gets_nil
-            && matches!(index_expr.get_index_key(), Some(LuaIndexKey::Expr(_)))
+            && may_shrink
             && let Some(list) = index_expr.get_prefix_expr()
         {
             lists.push(list.get_syntax_id());
