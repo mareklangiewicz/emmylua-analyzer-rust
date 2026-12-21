@@ -72,7 +72,7 @@ decided once per candidate by `CallAlignment::of(func, colon_call)`:
 A call as the last argument spreads its results: the first param past the explicit arguments takes its second
 result, the next its third, in every cell (`param_type_check.rs` `check_arg_pairs`, #109). A param that no row of
 results surely reaches is `param_count.rs`'s to report. A repeating tail proves nothing: `s:match('(%d)')` is
-`string?...` and gives one value, so reading it as filling the next param was five false hits of six.
+`string?...` and gives one value, so reading it as filling the next param gave six false hits in the corpus and no true one.
 
 The sites on the rule: `grep -rn CallAlignment crates/ --exclude='*_test.rs'`. One reads it
 differently: `overload.rs` `match_call_candidate_impl` still prepends a `ReceiverIsParam0` receiver
