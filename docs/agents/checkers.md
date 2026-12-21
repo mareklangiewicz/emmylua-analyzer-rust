@@ -95,9 +95,10 @@ param → argument offsets was #76's bug, and in `vm.rs`, #77's.
    then falls back to `type_of_decl` of the local the literal initializes. On an un-annotated
    literal that type is the literal itself, so the closure is checked against **its own inferred
    signature** (#108): the check can only report what inference got wrong.
-4. That inferred return is `semantic_model/infer/vm.rs` `compute_closure_return_type_with_env`,
-   which joins each `return`'s slots and skips an `unknown`/`any` alternative. `return nil` plus
-   `return p` (untyped `p`) therefore infers `nil`, and step 1 reads it as "at most 0" (#107).
+4. That inferred return is `semantic_model/infer/vm.rs` `compute_closure_return_type_with_env`, which joins each
+   `return`'s slots. An `unknown`/`any` return is an alternative like the others (`return nil` plus `return p`
+   infers `unknown?`, #107), except when it only waits for a recursive call. The index-time shell
+   (`semantic_db/query.rs` `signature_returns`) gives up to unknown instead, so the VM decides.
 
 ## `type-not-found` on a description that starts with `in`
 

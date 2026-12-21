@@ -2994,6 +2994,7 @@ pub(crate) fn signature_returns(
         })
         .collect();
     let mut rows = TypeShell::None;
+    let mut has_unknown_row = false;
     for ret in returns {
         let exprs: Vec<_> = ret.get_expr_list().collect();
         let mut slots = Vec::with_capacity(exprs.len());
@@ -3022,6 +3023,7 @@ pub(crate) fn signature_returns(
         // returns alone (`if v == nil then return nil end return v` must not become `nil`).
         if row.is_unknown() {
             rows = TypeShell::None;
+            has_unknown_row = true;
             break;
         }
         rows.merge(row);
@@ -3033,8 +3035,9 @@ pub(crate) fn signature_returns(
         }
     }
     // Reaching the end returns no values. Keep this row through forwarded
-    // calls; a single-value read then fills the missing result with nil.
-    if !facts.is_meta && closure_can_fall_through(db, file, &closure) {
+    // calls; a single-value read then fills the missing result with nil. Beside an unknown
+    // return it must not stand alone either: `if c then return p end` is no `()` (#107).
+    if !has_unknown_row && !facts.is_meta && closure_can_fall_through(db, file, &closure) {
         rows.merge(TypeShell::Multi(Vec::new()));
     }
 
