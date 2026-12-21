@@ -705,16 +705,21 @@ impl LuaType {
     /// This type without what a guard proved about an array's length: for a value stored where the
     /// guard no longer holds.
     pub(crate) fn without_array_len(self) -> LuaType {
+        self.map_array_len(&|_| LuaArrayLen::None)
+    }
+
+    /// This type with each proved array length replaced by what `change` makes of it.
+    pub(crate) fn map_array_len(self, change: &impl Fn(&LuaArrayLen) -> LuaArrayLen) -> LuaType {
         match &self {
             LuaType::Array(array) if *array.get_len() != LuaArrayLen::None => LuaType::Array(
-                LuaArrayType::from_base_type(array.get_base().clone()).into(),
+                LuaArrayType::new(array.get_base().clone(), change(array.get_len())).into(),
             ),
             LuaType::Union(union)
                 if union.iter().any(|ty| {
                     matches!(ty, LuaType::Array(array) if *array.get_len() != LuaArrayLen::None)
                 }) =>
             {
-                LuaType::union(union.iter().cloned().map(LuaType::without_array_len))
+                LuaType::union(union.iter().cloned().map(|ty| ty.map_array_len(change)))
             }
             _ => self,
         }
@@ -1428,6 +1433,8 @@ pub enum LuaArrayLen {
     None,
     Max(i64),
     Min(i64),
+    /// `Min` after `list[1] = nil`: the elements 2 to this one still exist, but `#list` may be 0.
+    MinPastFirst(i64),
 }
 
 impl LuaArrayLen {
@@ -1436,8 +1443,11 @@ impl LuaArrayLen {
     pub(crate) fn refined_by(&self, guard: &Self) -> Self {
         match (self, guard) {
             (Self::Min(known), Self::Min(min)) => Self::Min(*known.max(min)),
-            (Self::Min(known), Self::Max(max)) if max < known => guard.clone(),
-            (Self::Min(_), _) | (_, Self::None) => self.clone(),
+            (Self::Min(known) | Self::MinPastFirst(known), Self::Max(max)) if max < known => {
+                guard.clone()
+            }
+            (Self::MinPastFirst(_), Self::Min(_)) => guard.clone(),
+            (Self::Min(_) | Self::MinPastFirst(_), _) | (_, Self::None) => self.clone(),
             _ => guard.clone(),
         }
     }
@@ -1447,13 +1457,29 @@ impl LuaArrayLen {
         match (self, other) {
             (Self::Min(a), Self::Min(b)) => Self::Min(*a.min(b)),
             (Self::Max(a), Self::Max(b)) => Self::Max(*a.max(b)),
+            (Self::Min(a) | Self::MinPastFirst(a), Self::Min(b) | Self::MinPastFirst(b)) => {
+                Self::MinPastFirst(*a.min(b))
+            }
+            _ => Self::None,
+        }
+    }
+
+    /// This bound after `list[1] = nil` (#124).
+    pub(crate) fn past_first(&self) -> Self {
+        match self {
+            Self::Min(min) if *min > 1 => Self::MinPastFirst(*min),
+            Self::MinPastFirst(_) => self.clone(),
             _ => Self::None,
         }
     }
 
     /// Whether the element at `index` (1-based) must exist. An upper bound permits an empty array.
     pub(crate) fn proves_index(&self, index: i64) -> bool {
-        matches!(self, Self::Min(min) if index > 0 && index <= *min)
+        match self {
+            Self::Min(min) => index > 0 && index <= *min,
+            Self::MinPastFirst(min) => index > 1 && index <= *min,
+            Self::None | Self::Max(_) => false,
+        }
     }
 }
 
@@ -1619,7 +1645,7 @@ mod tests {
 
     #[test]
     fn array_len_bounds_combine() {
-        use LuaArrayLen::{Max, Min, None};
+        use LuaArrayLen::{Max, Min, MinPastFirst, None};
         // (known, guard, the known bound refined by the guard, what two paths with them share)
         for (known, guard, refined, common) in [
             (None, None, None, None),
@@ -1635,6 +1661,10 @@ mod tests {
             (Max(5), Min(2), Min(2), None),
             (Max(5), Max(3), Max(3), Max(5)),
             (Max(3), Max(5), Max(5), Max(5)),
+            (Min(3), MinPastFirst(2), Min(3), MinPastFirst(2)),
+            (MinPastFirst(3), None, MinPastFirst(3), None),
+            (MinPastFirst(3), Max(5), MinPastFirst(3), None),
+            (MinPastFirst(3), Max(2), Max(2), None),
         ] {
             assert_eq!(
                 known.refined_by(&guard),
@@ -1661,6 +1691,10 @@ mod tests {
             (Min(2), -1, false),
             (Min(2), 0, false),
             (Min(2), 1, true),
+            (Min(3).past_first(), 1, false),
+            (Min(3).past_first(), 3, true),
+            (Min(3).past_first(), 4, false),
+            (Min(1).past_first(), 1, false),
             (Min(2), 2, true),
             (Min(2), 3, false),
             (Min(0), 1, false),

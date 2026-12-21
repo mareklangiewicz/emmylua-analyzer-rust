@@ -11,7 +11,8 @@
 use emmylua_parser::{
     BinaryOperator, LuaAssignStat, LuaAst, LuaAstNode, LuaBinaryExpr, LuaBlock, LuaCallExprStat,
     LuaComment, LuaElseIfClauseStat, LuaExpr, LuaForRangeStat, LuaForStat, LuaFuncStat, LuaIfStat,
-    LuaIndexExpr, LuaLocalStat, LuaRepeatStat, LuaVarExpr, LuaWhileStat, UnaryOperator,
+    LuaIndexExpr, LuaLocalStat, LuaRepeatStat, LuaSyntaxNode, LuaVarExpr, LuaWhileStat,
+    UnaryOperator,
 };
 
 use super::comment::bind_comment;
@@ -22,7 +23,7 @@ use super::{
     stats::{
         bind_multi_return_refs, check_local_immutable, check_value_expr_is_check_expr,
         finish_entered_loop_post_flow, get_local_decl_ids, get_var_decl_ids, get_var_member_ids,
-        shrunk_lists, static_literal_truthiness, static_number_value,
+        loop_shrunk_lists, shrunk_lists, static_literal_truthiness, static_number_value,
     },
 };
 use crate::semantic_db::def::SemanticId;
@@ -623,8 +624,20 @@ impl<'a, 'b> BindEngine<'a, 'b> {
 
     /// Record on `flow_id` each list its statement visibly shrinks (`shrunk_lists`).
     fn add_shrinks(&mut self, flow_id: FlowId, exprs: &[LuaExpr], vars: &[LuaVarExpr]) {
-        for list in shrunk_lists(self.binder, exprs, vars) {
-            self.binder.add_effect(flow_id, FlowEffect::Shrink { list });
+        for (list, first_only) in shrunk_lists(self.binder, exprs, vars) {
+            self.binder
+                .add_effect(flow_id, FlowEffect::Shrink { list, first_only });
+        }
+    }
+
+    /// Record on a loop's `entry` what its body does to the lists it indexes (`loop_shrunk_lists`).
+    fn add_loop_shrinks(&mut self, entry: FlowId, loop_node: &LuaSyntaxNode) {
+        if entry == self.binder.unreachable {
+            return;
+        }
+        for (list, first_only) in loop_shrunk_lists(self.binder, loop_node) {
+            self.binder
+                .add_effect(entry, FlowEffect::Shrink { list, first_only });
         }
     }
 
@@ -642,6 +655,7 @@ impl<'a, 'b> BindEngine<'a, 'b> {
         }
 
         let entry = self.binder.create_loop_entry(current, pre_while_label);
+        self.add_loop_shrinks(entry, while_stat.syntax());
 
         let old_loop_label = self.binder.loop_label;
         let old_break_target_label = self.binder.break_target_label;
@@ -705,7 +719,9 @@ impl<'a, 'b> BindEngine<'a, 'b> {
         if let Some(block) = repeat_stat.get_block() {
             self.stack.push(Continuation::ThenBlock { block });
         }
-        Step::Done(self.binder.create_loop_entry(current, pre_repeat_label))
+        let entry = self.binder.create_loop_entry(current, pre_repeat_label);
+        self.add_loop_shrinks(entry, repeat_stat.syntax());
+        Step::Done(entry)
     }
 
     fn evaluate_if_stat(&mut self, if_stat: LuaIfStat, current: FlowId) -> Step {
@@ -1116,6 +1132,7 @@ impl<'a, 'b> BindEngine<'a, 'b> {
                 block,
                 stop_expr,
             } => {
+                self.add_loop_shrinks(pre_label, for_stat.syntax());
                 // Build a truthy guard on the loop body path for a dynamic numeric for
                 // upper bound (e.g. `for i=1,#calls`): `#calls` truthy means calls is not falsy (false/nil removed).
                 let body_current = if let Some(stop_expr) = stop_expr {
@@ -1152,7 +1169,9 @@ impl<'a, 'b> BindEngine<'a, 'b> {
                 let decl_flow = self.binder.create_decl(for_range_stat.get_position());
                 self.binder.add_antecedent(decl_flow, pre_label);
                 let incoming = finish_flow_label(self.binder, pre_label, value);
-                Step::Done(self.binder.create_loop_entry(incoming, pre_label))
+                let entry = self.binder.create_loop_entry(incoming, pre_label);
+                self.add_loop_shrinks(entry, for_range_stat.syntax());
+                Step::Done(entry)
             }
             Continuation::IfBranchDone {
                 clauses,

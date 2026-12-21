@@ -4,7 +4,10 @@ use crate::DiagnosticCode;
 use crate::Emmyrc;
 use crate::VirtualWorkspace;
 
-use super::{Diagnostic, check_source, check_source_with_emmyrc, count_by_code, messages_by_code};
+use super::{
+    Diagnostic, check_source, check_source_with_emmyrc, check_source_with_std, count_by_code,
+    messages_by_code,
+};
 
 fn check_with_codes(source: &str, codes: &[DiagnosticCode]) -> Vec<Diagnostic> {
     let mut emmyrc = Emmyrc::default();
@@ -705,6 +708,9 @@ fn test_wrapper_of_unknown_call_does_not_prove_a_missing_value() {
         ("index(1)", false),
         ("declared(1)", false),
         ("(wrap(1))", false),
+        // Declared by its overloads, or defined again by a function statement.
+        ("overloaded(1)", false),
+        ("redefined(1)", false),
     ] {
         for (code, body) in [
             (DiagnosticCode::MissingReturnValue, format!("return {call}")),
@@ -727,11 +733,16 @@ fn test_wrapper_of_unknown_call_does_not_prove_a_missing_value() {
             local function index(x) return mod[x] end
             ---@return any
             local function declared(x) return mod.get(x) end
+            ---@overload fun(x: string): integer
+            ---@overload fun(x: integer): integer
+            local function overloaded(x) return mod.get(x) end
+            local function redefined(x) return mod.get(x) end
+            function redefined(x) return x end
             ---@return string, string
             local function f()
                 {body}
             end
-            return {{ f, two, wrap, wrap2, maybe, rec, cut, index, declared }}
+            return {{ f, two, wrap, wrap2, maybe, rec, cut, index, declared, overloaded, redefined }}
             "#
             );
             let diagnostics = check_source(&source);
@@ -819,5 +830,32 @@ fn test_wrapper_of_unknown_call_keeps_its_own_values() {
             count,
             "{ret} / {body}: {diagnostics:?}"
         );
+    }
+}
+
+/// Review of #123: a bare `...` before another return of a `__pairs` iterator keeps its slot, as
+/// `...any` does, so the loop variables after it do not shift.
+#[test]
+fn test_bare_vararg_keeps_its_iterator_slot() {
+    for dots in ["...", "...any"] {
+        let source = format!(
+            r#"
+            ---@class B
+            local B = {{}}
+            ---@return fun(): {dots}, string, boolean
+            function B:__pairs() end
+            ---@param b B
+            ---@return table
+            local function g(b)
+                local r = {{}}
+                for _, v in pairs(b) do r.z = v end
+                return r
+            end
+            return g
+            "#
+        );
+        let diagnostics = check_source_with_std(&source);
+        let count = count_by_code(&diagnostics, DiagnosticCode::AssignTypeMismatch);
+        assert_eq!(count, 0, "{dots}: {diagnostics:?}");
     }
 }

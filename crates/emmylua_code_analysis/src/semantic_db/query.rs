@@ -2268,11 +2268,17 @@ fn lower_metamethod_iterator_slot(
     };
 
     let results = iterator.get_return_type_list()?;
-    let slot = results
-        .get_return_type_list()
-        .filter_map(|result| result.get_name_and_type().1)
-        .nth(slot_index)?;
-    Some(lower_doc_type_node(db, file_id, generics, &slot))
+    let result = results.get_return_type_list().nth(slot_index)?;
+    // As in `lower_doc_type_node`: a bare `...` keeps its slot, so the later ones do not shift (#123).
+    if result.is_bare_vararg() {
+        return Some(TypeShell::Variadic(TypeShell::Named("any".into()).into()));
+    }
+    Some(lower_doc_type_node(
+        db,
+        file_id,
+        generics,
+        &result.get_name_and_type().1?,
+    ))
 }
 
 /// Lower a doc type node to `TypeShell`.

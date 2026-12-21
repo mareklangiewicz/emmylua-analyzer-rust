@@ -35,8 +35,13 @@ pub enum FlowEffect {
     /// `--[[@as T]]` inline assertion (no key expression; directly replaces the expression type).
     AsCast(LuaAstPtr<LuaDocTagAs>),
     /// The statement visibly shrinks the list `list` (`table.remove(list)`, `list[k] = nil`): a
-    /// length proved before it no longer holds (#127).
-    Shrink { list: emmylua_parser::LuaSyntaxId },
+    /// length proved before it no longer holds (#127). `first_only`: it is `list[1] = nil`, which
+    /// leaves the other elements (#124). A loop's entry carries what its body does, since the graph
+    /// has no back edges.
+    Shrink {
+        list: emmylua_parser::LuaSyntaxId,
+        first_only: bool,
+    },
 }
 
 /// Unique identifier for flow nodes

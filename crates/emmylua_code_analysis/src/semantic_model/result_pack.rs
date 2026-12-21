@@ -1,13 +1,14 @@
 //! Ordered Lua results. Each alternative keeps its fixed values and repeating tail.
 
 use emmylua_parser::{
-    LuaAssignStat, LuaAstNode, LuaClosureExpr, LuaExpr, LuaLiteralToken, LuaReturnStat, LuaSyntaxId,
+    LuaAstNode, LuaClosureExpr, LuaExpr, LuaLiteralToken, LuaReturnStat, LuaSyntaxId,
 };
 
 use crate::{DeclKind, LuaType, SemanticId, VariadicType};
 
 use super::{
     SemanticModel,
+    flow::is_rewritten,
     type_eval::{expand_alias_head, with_expanded_alias},
 };
 
@@ -48,7 +49,7 @@ fn count_unknown(
         || forwards_unknown_count(model, &callee, seen)
 }
 
-/// Whether `callee` names a local function of this file with no declared returns, no `---@type`
+/// Whether `callee` names a local function of this file with no declared returns or overloads, no `---@type`
 /// and no later write, one of whose own `return`s ends in a call of unknown count: the values it
 /// forwards are not counted.
 fn forwards_unknown_count(
@@ -80,31 +81,25 @@ fn forwards_unknown_count(
         return false;
     };
     if seen.contains(&value)
-        || facts
-            .signature_by_closure(value)
-            .is_none_or(|signature| signature.declares_returns())
+        || facts.signature_by_closure(value).is_none_or(|signature| {
+            signature.declares_returns()
+                || signature
+                    .docs
+                    .as_ref()
+                    .is_some_and(|docs| !docs.overloads.is_empty())
+        })
+    {
+        return false;
+    }
+    if model
+        .flow_tree()
+        .is_none_or(|tree| is_rewritten(tree, &owner, value))
     {
         return false;
     }
     let Some(root) = model.syntax_tree().map(|tree| tree.get_red_root()) else {
         return false;
     };
-    let reassigned = model.decl_references(&owner).iter().any(|reference| {
-        reference.to_node_from_root(&root).is_some_and(|node| {
-            node.parent()
-                .and_then(LuaAssignStat::cast)
-                .is_some_and(|assign| {
-                    assign
-                        .get_var_and_expr_list()
-                        .0
-                        .iter()
-                        .any(|var| var.syntax() == &node)
-                })
-        })
-    });
-    if reassigned {
-        return false;
-    }
     let Some(closure) = value
         .to_node_from_root(&root)
         .and_then(LuaClosureExpr::cast)

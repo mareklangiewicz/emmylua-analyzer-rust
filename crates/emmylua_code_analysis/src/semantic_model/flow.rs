@@ -30,7 +30,7 @@ use std::rc::Rc;
 
 use emmylua_parser::{
     BinaryOperator, LuaAssignStat, LuaAstNode, LuaCallExprStat, LuaComment, LuaExpr, LuaIndexExpr,
-    LuaLiteralToken, LuaSyntaxKind, UnaryOperator,
+    LuaLiteralToken, LuaSyntaxKind, LuaTableExpr, UnaryOperator,
 };
 use rowan::TextSize;
 
@@ -2093,8 +2093,8 @@ fn call_stat_returns_never(
 }
 
 /// Whether a member call statement `mod.f()` or `obj:m()` never returns, by its declaration (#122): `mod` is a
-/// local table of this file whose only write of `f` here is a closure declaring `---@return never`, with no
-/// overloads. Narrower than a name call on purpose, and only for a call statement, not a condition: a member is
+/// local of this file that holds one table literal, whose only write of `f` here is a closure declaring
+/// `---@return never`, with no overloads, and that no computed key writes. Narrower than a name call on purpose, and only for a call statement, not a condition: a member is
 /// reassigned, overloaded or read through a union or an alias far more often than a local is.
 fn member_call_returns_never(model: &SemanticModel, call: &emmylua_parser::LuaCallExpr) -> bool {
     (|| {
@@ -2112,6 +2112,14 @@ fn member_call_returns_never(model: &SemanticModel, call: &emmylua_parser::LuaCa
             return None;
         };
         let facts = model.file_facts()?;
+        let decl = facts.decl_by_id(&owner)?;
+        let table = decl.value_expr_syntax?;
+        if !matches!(decl.kind, DeclKind::Local { .. })
+            || !LuaTableExpr::can_cast(table.get_kind())
+            || is_rewritten(model.flow_tree()?, &owner, table)
+        {
+            return None;
+        }
         let mut writes = facts.members_of_owner_named(&owner, key.get_name_text());
         let value = writes.next()?.value_syntax?;
         if writes.next().is_some() {
@@ -2127,14 +2135,41 @@ fn member_call_returns_never(model: &SemanticModel, call: &emmylua_parser::LuaCa
             return None;
         }
         let shell = model.analysis().signature_return(model.file_id(), value)?;
-        Some(
-            model
-                .analysis()
-                .type_shell_lua_in(model.file_id(), &shell, &[])
-                .is_never(),
-        )
+        let never = model
+            .analysis()
+            .type_shell_lua_in(model.file_id(), &shell, &[])
+            .is_never();
+        Some(never && !has_computed_write(model, &owner))
     })()
     .unwrap_or(false)
+}
+
+/// Whether this file writes a field of local `owner` by a computed key (`owner[k] = v`), which may be any field.
+fn has_computed_write(model: &SemanticModel, owner: &SemanticId) -> bool {
+    let Some(root) = model.syntax_tree().map(|tree| tree.get_red_root()) else {
+        return false;
+    };
+    model.decl_references(owner).iter().any(|reference| {
+        let index = reference
+            .to_node_from_root(&root)
+            .and_then(|node| node.parent())
+            .and_then(LuaIndexExpr::cast);
+        index.is_some_and(|index| {
+            matches!(
+                index.get_index_key(),
+                Some(emmylua_parser::LuaIndexKey::Expr(_))
+            ) && index
+                .get_prefix_expr()
+                .is_some_and(|prefix| prefix.get_syntax_id() == *reference)
+                && index.get_parent::<LuaAssignStat>().is_some_and(|assign| {
+                    assign
+                        .get_var_and_expr_list()
+                        .0
+                        .iter()
+                        .any(|var| var.syntax() == index.syntax())
+                })
+        })
+    })
 }
 
 /// Whether a condition branch is unreachable: the call returns `never`, or a `false`/`true` constant makes one side unreachable.
@@ -2904,6 +2939,12 @@ fn apply_decl_assignment(
         frame.value_syntax,
         &narrowed_before,
     );
+    // The new value has not the length a guard proved for the old one (#124).
+    let narrowed_before = if is_decl_self_assignment(model, decl, frame.value_syntax) {
+        narrowed_before
+    } else {
+        narrowed_before.without_array_len()
+    };
     let value_ty = coerce_table_assign_to_narrowed(
         model,
         decl,
@@ -3485,10 +3526,10 @@ fn trace_decl_uncached(
         if matches!(
             purpose,
             DeclTracePurpose::ReadValue { .. } | DeclTracePurpose::ReadContract(_)
-        ) && shrinks_list(model, tree, current, |list| {
+        ) && let Some(shrunk) = shrinks_list(model, tree, current, |list| {
             is_name_of_decl(model, decl, list)
         }) {
-            path.push_narrowing(Narrowing::Shrunk);
+            path.push_narrowing(shrunk);
         }
 
         match &node.antecedent {
@@ -3862,11 +3903,11 @@ fn trace_member_uncached(
         }
         if !path.ignore_guards
             && let Some(access) = access
-            && shrinks_list(model, tree, current, |list| {
+            && let Some(shrunk) = shrinks_list(model, tree, current, |list| {
                 same_member_access(model, list, &LuaExpr::IndexExpr(access.clone()))
             })
         {
-            path.push_narrowing(Narrowing::Shrunk);
+            path.push_narrowing(shrunk);
         }
 
         match &node.antecedent {
@@ -3940,6 +3981,8 @@ enum Narrowing {
     ArrayLen([LuaArrayLen; 2]),
     /// A visible shrink of the list (`FlowEffect::Shrink`): every length proved before it is gone.
     Shrunk,
+    /// `list[1] = nil`: the other elements stay, but `#list` may be 0 (#124).
+    FirstCleared,
 }
 
 /// After hitting a base type, apply the path state in program order, earliest guard or cast first:
@@ -4007,6 +4050,7 @@ fn apply_narrowing(model: &SemanticModel, mut ty: LuaType, narrowing: &Narrowing
             ty
         }
         Narrowing::Shrunk => ty.without_array_len(),
+        Narrowing::FirstCleared => ty.map_array_len(&LuaArrayLen::past_first),
         Narrowing::Truthy => remove_falsy(ty),
         Narrowing::Falsy => remove_truthy(ty),
         Narrowing::NotNil => remove_type(ty, &LuaType::Nil),
@@ -5419,32 +5463,52 @@ fn is_name_of_decl(model: &SemanticModel, decl: &SemanticId, expr: &LuaExpr) -> 
         if model.resolve_name(name_expr.get_position()).as_ref() == Some(decl))
 }
 
-/// Whether the statement at `flow_id` visibly shrinks a list that `is_list` accepts
-/// (`FlowEffect::Shrink`, #127).
+/// How the statement at `flow_id` visibly shrinks a list that `is_list` accepts, None when it does
+/// not (`FlowEffect::Shrink`, #127); at a loop's entry, how the loop's body does.
 fn shrinks_list(
     model: &SemanticModel,
     tree: &FlowTree,
     flow_id: FlowId,
     is_list: impl Fn(&LuaExpr) -> bool,
-) -> bool {
+) -> Option<Narrowing> {
     let mut lists = tree
         .get_flow_effects(flow_id)
         .iter()
         .filter_map(|effect| match effect {
-            FlowEffect::Shrink { list } => Some(*list),
+            FlowEffect::Shrink { list, first_only } => Some((*list, *first_only)),
             _ => None,
         })
         .peekable();
-    if lists.peek().is_none() {
-        return false;
-    }
-    let Some(root) = model.syntax_tree().map(|tree| tree.get_red_root()) else {
-        return false;
-    };
-    lists.any(|list| {
-        list.to_node_from_root(&root)
+    lists.peek()?;
+    let root = model.syntax_tree()?.get_red_root();
+    let mut found = None;
+    for (list, first_only) in lists {
+        if list
+            .to_node_from_root(&root)
             .and_then(LuaExpr::cast)
             .is_some_and(|list| is_list(&list))
+        {
+            if !first_only {
+                return Some(Narrowing::Shrunk);
+            }
+            found = Some(Narrowing::FirstCleared);
+        }
+    }
+    found
+}
+
+/// Whether anything in the file but its declaration gives local `owner` another value than
+/// `original`: an assignment, or a `function owner()` statement.
+pub(super) fn is_rewritten(
+    tree: &FlowTree,
+    owner: &SemanticId,
+    original: emmylua_parser::LuaSyntaxId,
+) -> bool {
+    tree.decl_assignment_flows(owner).any(|flow| {
+        tree.get_flow_effects(flow).iter().any(|effect| {
+            matches!(effect, FlowEffect::AssignDecl { decl, value_syntax }
+                if decl == owner && *value_syntax != original)
+        })
     })
 }
 
@@ -7306,7 +7370,9 @@ fn decl_branch_is_pure(
             DeclTracePurpose::ReadValue { .. } | DeclTracePurpose::ReadContract(_)
         ) && shrinks_list(model, tree, current, |list| {
             is_name_of_decl(model, decl, list)
-        }) {
+        })
+        .is_some()
+        {
             return false;
         }
         match node.antecedent.as_ref() {
@@ -7450,6 +7516,7 @@ fn member_branch_is_pure(
             && shrinks_list(model, tree, current, |list| {
                 same_member_access(model, list, &LuaExpr::IndexExpr(access.clone()))
             })
+            .is_some()
         {
             return false;
         }

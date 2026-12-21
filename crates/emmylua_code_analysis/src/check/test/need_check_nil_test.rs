@@ -2888,6 +2888,43 @@ mod test {
             ("return #other > 0 and L[#other].x", false),
             // `#L` is 0 exactly when `L[1]` is nil: a nil written there ends the proved length.
             ("if #L < 1 then return end L[1] = nil return L[#L].x", false),
+            // Only that: the other elements a guard proved stay.
+            (
+                "if #L < 3 then return end L[1] = nil return L[2].x .. L[3].x",
+                true,
+            ),
+            ("if #L < 3 then return end L[1] = nil return L[1].x", false),
+            ("if #L < 3 then return end L[1] = nil return L[4].x", false),
+            // The next pass of a loop starts after its body: a shrink or a new list there ends the length
+            // proved before the loop, not the one proved inside it.
+            (
+                "if #L < 1 then return end while true do print(L[#L].x) table.remove(L) end",
+                false,
+            ),
+            (
+                "if #L < 1 then return end repeat print(L[#L].x) L[#L] = nil until #other > 5",
+                false,
+            ),
+            (
+                "if #L < 1 then return end for _ = 1, 9 do print(L[1].x) table.remove(L) end",
+                false,
+            ),
+            (
+                "if #L < 1 then return end for _ in pairs(o) do print(L[#L].x) L = other end",
+                false,
+            ),
+            ("while #L > 0 do print(L[#L].x) table.remove(L) end", true),
+            (
+                "if #L < 1 then return end for _ = 1, 9 do print(L[#L].x) end",
+                true,
+            ),
+            (
+                "if #L < 1 then return end for i = 1, 9 do print(L[#L].x) if i > 3 then table.remove(L) break end end",
+                true,
+            ),
+            // A new list has not the old one's length.
+            ("if #L < 1 then return end L = {} return L[#L].x", false),
+            ("if #L < 1 then return end L = other return L[1].x", false),
         ] {
             for list in ["r", "o.r", "o.sub.r"] {
                 let source = format!(
@@ -2954,6 +2991,11 @@ mod test {
             ("if not v then cmod.fail() end return v.b", false),
             ("if not v then omod.fail(true) end return v.b", false),
             ("if not v then alias.fail() end return v.b", false),
+            // Nor is a member of a table that is replaced, or written by a computed key.
+            ("if not v then tmod.fail() end return v.b", false),
+            ("if not v then pmod.fail() end return v.b", false),
+            ("if not v then kmod.fail() end return v.b", false),
+            ("if not o.v then tmod.fail() end return o.v.b", false),
             (
                 "if M.check() then print(1) else if not v then return end end return v.b",
                 false,
@@ -2989,6 +3031,18 @@ mod test {
                 ---@param soft? boolean
                 ---@return never
                 function omod.fail(soft) error("x") end
+                local tmod = {{}}
+                ---@return never
+                function tmod.fail() error("x") end
+                tmod = {{ fail = function() end }}
+                local pmod = {{}}
+                ---@return never
+                function pmod.fail() error("x") end
+                pmod = require("no.such").patch(pmod)
+                local kmod = {{}}
+                ---@return never
+                function kmod.fail() error("x") end
+                for _, k in ipairs({{ "fail" }}) do kmod[k] = function() end end
                 local other = {{}}
                 function other.fail() end
                 local alias = mod

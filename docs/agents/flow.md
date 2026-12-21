@@ -75,7 +75,10 @@ From the read's flow node, walk antecedents:
 - A statement with a `FlowEffect::Shrink` of the traced list (`table.remove(L)`, `L[k] = nil` with a key that is
   not a constant; the builder's `shrunk_lists`): push `Narrowing::Shrunk`, which drops the array length that the
   guards and base before it proved (#127). The decl walk does it too, and so do both purity checks of §4. A call
-  that only gets the list is no shrink, on purpose.
+  that only gets the list is no shrink, on purpose. `L[1] = nil` pushes `Narrowing::FirstCleared` instead: the
+  other elements stay, but `#L` may be 0 (#124). The graph has no back edges, so a loop's entry carries the
+  shrinks of its body and its new lists (`loop_shrunk_lists`): a length proved before the loop ends there, one
+  proved inside it does not. A read after a loop that may not run still sees the length from before it.
 - `Start`/`Unreachable` or no antecedent: the entry type, finalized with the whole path.
 
 `finalize` applies casts and guards in program order (far to near).

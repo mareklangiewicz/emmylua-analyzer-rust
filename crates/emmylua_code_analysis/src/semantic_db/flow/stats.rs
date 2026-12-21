@@ -1,8 +1,11 @@
 use emmylua_parser::{
-    BinaryOperator, LuaAstNode, LuaCallExpr, LuaClosureExpr, LuaExpr, LuaIndexKey, LuaLiteralToken,
-    LuaLocalName, LuaSyntaxId, LuaVarExpr, NumberResult, UnaryOperator,
+    BinaryOperator, LuaAssignStat, LuaAstNode, LuaBlock, LuaBreakStat, LuaCallExpr,
+    LuaCallExprStat, LuaClosureExpr, LuaExpr, LuaForRangeStat, LuaForStat, LuaIndexExpr,
+    LuaIndexKey, LuaLiteralToken, LuaLocalName, LuaLocalStat, LuaRepeatStat, LuaReturnStat,
+    LuaSyntaxId, LuaSyntaxNode, LuaVarExpr, LuaWhileStat, NumberResult, UnaryOperator,
 };
 use rowan::TextSize;
+use std::collections::HashSet;
 
 use super::{DeclMultiReturnRef, DeclMultiReturnRefAt, FlowId, binder::FlowBinder};
 use crate::semantic_db::def::{LuaMemberKey, SemanticId};
@@ -28,13 +31,13 @@ pub(super) fn check_value_expr_is_check_expr(value_expr: LuaExpr) -> bool {
 
 /// The lists a statement visibly shrinks (#127): the first argument of each `table.remove(...)`
 /// in `exprs` outside a closure, then each target `list[k]` with a key that is not a constant, or
-/// `list[1]` (#124), and a `nil` value. A call that only gets the list may shrink it too, but is not counted: that
-/// would end most length guards (Marek, 2026-12-21).
+/// `list[1]` (#124; the flag: it leaves the other elements), and a `nil` value. A call that only gets
+/// the list may shrink it too, but is not counted: that would end most length guards (Marek, 2026-12-21).
 pub(super) fn shrunk_lists(
     binder: &FlowBinder<'_>,
     exprs: &[LuaExpr],
     vars: &[LuaVarExpr],
-) -> Vec<LuaSyntaxId> {
+) -> Vec<(LuaSyntaxId, bool)> {
     let mut lists = Vec::new();
     for expr in exprs {
         let calls = std::iter::once(expr.syntax().clone())
@@ -50,7 +53,7 @@ pub(super) fn shrunk_lists(
                 && is_table_remove(binder, &call)
                 && let Some(list) = call.get_args_list().and_then(|args| args.get_args().next())
             {
-                lists.push(list.get_syntax_id());
+                lists.push((list.get_syntax_id(), false));
             }
         }
     }
@@ -67,22 +70,95 @@ pub(super) fn shrunk_lists(
         };
         // A key that is not a constant may be the last one; `L[1]` is nil exactly when `#L` may be 0, which
         // ends what `L[#L]` relies on (#124). Another constant key leaves the first element, so `#L` stays above 0.
-        let may_shrink = match index_expr.get_index_key() {
-            Some(LuaIndexKey::Expr(_)) => true,
-            Some(LuaIndexKey::Integer(number)) => matches!(
-                number.get_number_value(),
-                NumberResult::Int(1) | NumberResult::Uint(1)
-            ),
-            _ => false,
+        let first_only = match index_expr.get_index_key() {
+            Some(LuaIndexKey::Expr(_)) => false,
+            Some(LuaIndexKey::Integer(number))
+                if matches!(
+                    number.get_number_value(),
+                    NumberResult::Int(1) | NumberResult::Uint(1)
+                ) =>
+            {
+                true
+            }
+            _ => continue,
         };
-        if gets_nil
-            && may_shrink
-            && let Some(list) = index_expr.get_prefix_expr()
-        {
-            lists.push(list.get_syntax_id());
+        if gets_nil && let Some(list) = index_expr.get_prefix_expr() {
+            lists.push((list.get_syntax_id(), first_only));
         }
     }
     lists
+}
+
+/// What the body of `loop_node` does to the lists it indexes, for the loop's entry: the next pass
+/// starts after it (#124). These are its `shrunk_lists`, and each list it assigns anew. A closure's
+/// body is left out, and a statement after which this loop does not go round again.
+pub(super) fn loop_shrunk_lists(
+    binder: &FlowBinder<'_>,
+    loop_node: &LuaSyntaxNode,
+) -> Vec<(LuaSyntaxId, bool)> {
+    let mut lists = Vec::new();
+    let mut assigned = Vec::new();
+    let mut indexed = HashSet::new();
+    let mut pending: Vec<LuaSyntaxNode> = loop_node.children().collect();
+    while let Some(node) = pending.pop() {
+        if LuaClosureExpr::can_cast(node.kind().into()) {
+            continue;
+        }
+        pending.extend(node.children());
+        if let Some(prefix) =
+            LuaIndexExpr::cast(node.clone()).and_then(|index| index.get_prefix_expr())
+        {
+            indexed.insert(prefix.syntax().text().to_string());
+        }
+        let (values, vars) = if let Some(assign) = LuaAssignStat::cast(node.clone()) {
+            let (vars, values) = assign.get_var_and_expr_list();
+            (values, vars)
+        } else if let Some(local) = LuaLocalStat::cast(node.clone()) {
+            (local.get_value_exprs().collect(), Vec::new())
+        } else if let Some(call) =
+            LuaCallExprStat::cast(node.clone()).and_then(|stat| stat.get_call_expr())
+        {
+            (vec![LuaExpr::CallExpr(call)], Vec::new())
+        } else {
+            continue;
+        };
+        let shrunk = shrunk_lists(binder, &values, &vars);
+        if (shrunk.is_empty() && vars.is_empty()) || leaves_loop(&node, loop_node) {
+            continue;
+        }
+        lists.extend(shrunk);
+        assigned.extend(vars);
+    }
+    // A name or field the loop never indexes needs no entry: most assignments are not of lists.
+    lists.extend(
+        assigned
+            .iter()
+            .filter(|var| indexed.contains(&var.syntax().text().to_string()))
+            .map(|var| (var.get_syntax_id(), false)),
+    );
+    lists
+}
+
+/// Whether a block around `stat` inside `loop_node` ends by leaving that loop: with `return`, or
+/// with a `break` that no inner loop takes.
+fn leaves_loop(stat: &LuaSyntaxNode, loop_node: &LuaSyntaxNode) -> bool {
+    let mut in_inner_loop = false;
+    for node in stat.ancestors().take_while(|node| node != loop_node) {
+        if let Some(last) = LuaBlock::cast(node.clone())
+            .and_then(|block| block.get_stats().last())
+            .map(|stat| stat.syntax().clone())
+            && (LuaReturnStat::can_cast(last.kind().into())
+                || (!in_inner_loop && LuaBreakStat::can_cast(last.kind().into())))
+        {
+            return true;
+        }
+        let kind = node.kind().into();
+        in_inner_loop |= LuaWhileStat::can_cast(kind)
+            || LuaRepeatStat::can_cast(kind)
+            || LuaForStat::can_cast(kind)
+            || LuaForRangeStat::can_cast(kind);
+    }
+    false
 }
 
 /// Whether `call` is `table.remove(...)` on the global `table`.
