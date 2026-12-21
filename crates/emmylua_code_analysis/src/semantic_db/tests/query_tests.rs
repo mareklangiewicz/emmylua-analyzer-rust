@@ -863,6 +863,42 @@ fn test_member_cycle_converges() {
     let _ = db.analysis().member_type(fid, b_local);
 }
 
+/// Lowering a union merges its members one by one, so a merge must not compare the members
+/// already there with each other again (N members were O(N³)).
+#[test]
+#[ntest::timeout(5000)]
+fn test_large_doc_union_lowers_fast() {
+    const MEMBERS: usize = 2000;
+    let members: Vec<String> = (0..MEMBERS).map(|i| format!("\"k{i}\"")).collect();
+    // The repeated first member is dropped.
+    let source = format!("---@type {}|\"k0\"\nlocal x", members.join("|"));
+    let mut db = setup();
+    let fid = set_test_file(&mut db, 1, "a.lua", &source);
+    let facts = db.analysis().file_facts(fid).expect("facts");
+    let x = decl_local(&facts, "x");
+    let TypeShell::Union(shells) = db.analysis().decl_type(fid, x).expect("x") else {
+        panic!("not a union");
+    };
+    assert_eq!(shells.len(), MEMBERS);
+}
+
+/// `x or y` turns the `boolean` of `x` into `true`, which may already be a member.
+#[test]
+fn test_or_keeps_union_members_distinct() {
+    let mut db = setup();
+    let source = "---@type boolean|true|string\nlocal x\nlocal y = x or 1";
+    let fid = set_test_file(&mut db, 1, "a.lua", source);
+    let facts = db.analysis().file_facts(fid).expect("facts");
+    let y = decl_local(&facts, "y");
+    let TypeShell::Union(shells) = db.analysis().decl_type(fid, y).expect("y") else {
+        panic!("not a union");
+    };
+    for (i, shell) in shells.iter().enumerate() {
+        assert!(!shells[..i].contains(shell), "repeated member: {shells:?}");
+    }
+    assert!(shells.contains(&TypeShell::Literal(LiteralShell::Boolean(true))));
+}
+
 /// An unknown right operand (the empty shell) leaves the shell unable to tell what a
 /// logical expression yields, so its result is unknown, also through an enclosing one:
 /// not a definite `false` for `c and f()`, nor a definite `nil` for `c and f() or nil`.
