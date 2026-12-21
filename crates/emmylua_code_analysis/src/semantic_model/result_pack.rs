@@ -1,8 +1,10 @@
 //! Ordered Lua results. Each alternative keeps its fixed values and repeating tail.
 
-use emmylua_parser::{LuaAstNode, LuaExpr, LuaLiteralToken};
+use emmylua_parser::{
+    LuaAstNode, LuaClosureExpr, LuaExpr, LuaLiteralToken, LuaReturnStat, LuaSyntaxId,
+};
 
-use crate::{LuaType, VariadicType};
+use crate::{LuaType, SemanticId, VariadicType};
 
 use super::{
     SemanticModel,
@@ -18,19 +20,82 @@ pub(crate) fn can_expand_results(expr: &LuaExpr) -> bool {
 
 /// Whether nothing says how many values `expr` gives: a call that no known signature answers
 /// (the callee is `any`, a bare `function`, from an unresolved module). The call's own type
-/// cannot tell, since `fun(): any` gives `any` too, and exactly one.
+/// cannot tell, since `fun(): any` gives `any` too, and exactly one. A local function of this
+/// file with no declared returns that returns such a call is no answer either (#125).
 pub(crate) fn result_count_unknown(
     model: &SemanticModel<'_>,
     expr: &LuaExpr,
     ty: &LuaType,
 ) -> bool {
+    count_unknown(model, expr, ty, &mut Vec::new())
+}
+
+/// `result_count_unknown`, with the closures being followed, so a recursive one ends.
+fn count_unknown(
+    model: &SemanticModel<'_>,
+    expr: &LuaExpr,
+    ty: &LuaType,
+    seen: &mut Vec<LuaSyntaxId>,
+) -> bool {
     let LuaExpr::CallExpr(call) = expr else {
         return false;
     };
-    matches!(ty, LuaType::Unknown | LuaType::Any)
-        && call
-            .get_prefix_expr()
-            .is_some_and(|callee| model.callable_candidates_for_expr(&callee).is_empty())
+    let Some(callee) = call.get_prefix_expr() else {
+        return false;
+    };
+    (matches!(ty, LuaType::Unknown | LuaType::Any)
+        && model.callable_candidates_for_expr(&callee).is_empty())
+        || forwards_unknown_count(model, &callee, seen)
+}
+
+/// Whether `callee` names a local function of this file with no declared returns, one of whose
+/// own `return`s ends in a call of unknown count: the values it forwards are not counted.
+fn forwards_unknown_count(
+    model: &SemanticModel<'_>,
+    callee: &LuaExpr,
+    seen: &mut Vec<LuaSyntaxId>,
+) -> bool {
+    let LuaExpr::NameExpr(name) = callee else {
+        return false;
+    };
+    let Some(owner) = model.resolve_name(name.get_position()) else {
+        return false;
+    };
+    if !matches!(&owner, SemanticId::Decl(key) if key.file_id == model.file_id()) {
+        return false;
+    }
+    let Some(facts) = model.file_facts() else {
+        return false;
+    };
+    let Some(value) = facts
+        .decl_by_id(&owner)
+        .and_then(|decl| decl.value_expr_syntax)
+    else {
+        return false;
+    };
+    if seen.contains(&value)
+        || facts
+            .signature_by_closure(value)
+            .is_none_or(|signature| signature.declares_returns())
+    {
+        return false;
+    }
+    let Some(closure) = model
+        .syntax_tree()
+        .and_then(|tree| value.to_node_from_root(&tree.get_red_root()))
+        .and_then(LuaClosureExpr::cast)
+    else {
+        return false;
+    };
+    seen.push(value);
+    closure
+        .descendants::<LuaReturnStat>()
+        .filter(|ret| ret.ancestors::<LuaClosureExpr>().next().as_ref() == Some(&closure))
+        .filter_map(|ret| ret.get_expr_list().last())
+        .any(|last| {
+            let ty = model.type_of_expr(last.get_syntax_id());
+            count_unknown(model, &last, &ty, seen)
+        })
 }
 
 pub(crate) struct ResultPack {

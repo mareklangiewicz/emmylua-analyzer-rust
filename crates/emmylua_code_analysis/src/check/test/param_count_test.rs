@@ -689,3 +689,54 @@ fn test_bare_vararg_return_takes_any_count() {
         );
     }
 }
+
+/// A local function with no declared returns that forwards a call of unknown count has an
+/// unknown count too, a wrapper of it as well (#125). A wrapper that cuts the call to one value,
+/// returns a value that is not a call, or declares its returns still counts.
+#[test]
+fn test_wrapper_of_unknown_call_does_not_prove_a_missing_value() {
+    for (call, clean) in [
+        ("wrap(1)", true),
+        ("wrap2(1)", true),
+        ("maybe(1)", true),
+        ("rec(1)", false),
+        // Exactly one value.
+        ("cut(1)", false),
+        ("index(1)", false),
+        ("declared(1)", false),
+        ("(wrap(1))", false),
+    ] {
+        for (code, body) in [
+            (DiagnosticCode::MissingReturnValue, format!("return {call}")),
+            (
+                DiagnosticCode::MissingParameter,
+                format!("two({call})\nreturn '', ''"),
+            ),
+        ] {
+            let source = format!(
+                r#"
+            local mod = require("no.such")
+            ---@param a integer
+            ---@param b integer
+            local function two(a, b) return a, b end
+            local function wrap(x) return mod.get(x) end
+            local function wrap2(x) return wrap(x) end
+            local function maybe(x) if x then return 1 end return mod.get(x) end
+            local function rec(x) if x then return rec(x) end return 1 end
+            local function cut(x) return (mod.get(x)) end
+            local function index(x) return mod[x] end
+            ---@return any
+            local function declared(x) return mod.get(x) end
+            ---@return string, string
+            local function f()
+                {body}
+            end
+            return {{ f, two, wrap, wrap2, maybe, rec, cut, index, declared }}
+            "#
+            );
+            let diagnostics = check_source(&source);
+            let count = count_by_code(&diagnostics, code);
+            assert_eq!(count == 0, clean, "{body}: {diagnostics:?}");
+        }
+    }
+}
