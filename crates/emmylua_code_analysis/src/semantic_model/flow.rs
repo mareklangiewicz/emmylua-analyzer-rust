@@ -4564,13 +4564,24 @@ fn resolve_callable_closure(
 ) -> Option<(FileId, emmylua_parser::LuaSyntaxId)> {
     let mut visited = HashSet::new();
     loop {
-        let SemanticId::Decl(decl_key) = &decl else {
-            return None;
+        // A member (`function mod.f()`, `function obj:m()`) by its write's value, as a decl by its initializer.
+        let (file_id, value_syntax) = match &decl {
+            SemanticId::Decl(key) => (
+                key.file_id,
+                model
+                    .file_facts_of(key.file_id)?
+                    .decl_by_id(&decl)?
+                    .value_expr_syntax?,
+            ),
+            SemanticId::Member(key) => (
+                key.file_id,
+                model
+                    .file_facts_of(key.file_id)?
+                    .member_by_id(&decl)?
+                    .value_syntax?,
+            ),
+            _ => return None,
         };
-        let file_id = decl_key.file_id;
-        let facts = model.file_facts_of(file_id)?;
-        let decl_info = facts.decl_by_id(&decl)?;
-        let value_syntax = decl_info.value_expr_syntax?;
         let tree = model.syntax_tree_of(file_id)?;
         let node = value_syntax.to_node_from_root(&tree.get_red_root())?;
         if emmylua_parser::LuaClosureExpr::cast(node.clone()).is_some() {
@@ -4587,16 +4598,21 @@ fn resolve_callable_closure(
     }
 }
 
+/// The declaration or member a call's callee names: `f()`, `mod.f()` or `obj:m()` (#122).
+fn callee_id(model: &SemanticModel, call: &emmylua_parser::LuaCallExpr) -> Option<SemanticId> {
+    match call.get_prefix_expr()? {
+        LuaExpr::NameExpr(name) => model.resolve_name(name.get_position()),
+        LuaExpr::IndexExpr(index) => model.resolve_member(&index)?.member_id,
+        _ => None,
+    }
+}
+
 /// Original signature at the call site (already followed through alias chains).
 fn call_signature(
     model: &SemanticModel,
     call: &emmylua_parser::LuaCallExpr,
 ) -> Option<(FileId, emmylua_parser::LuaSyntaxId, Signature)> {
-    let LuaExpr::NameExpr(callee_name) = call.get_prefix_expr()? else {
-        return None;
-    };
-    let decl = model.resolve_name(callee_name.get_position())?;
-    let (file_id, closure_syntax) = resolve_callable_closure(model, decl)?;
+    let (file_id, closure_syntax) = resolve_callable_closure(model, callee_id(model, call)?)?;
     let facts = model.file_facts_of(file_id)?;
     let signature = facts.signature_by_closure(closure_syntax)?.clone();
     Some((file_id, closure_syntax, signature))
@@ -4608,11 +4624,10 @@ fn call_signature_return(
     call: &emmylua_parser::LuaCallExpr,
 ) -> Option<LuaType> {
     let Some((file_id, closure_syntax, signature)) = call_signature(model, call) else {
-        let LuaExpr::NameExpr(callee) = call.get_prefix_expr()? else {
-            return None;
+        let ty = match callee_id(model, call)? {
+            member @ SemanticId::Member(_) => model.type_of_member(&member)?,
+            decl => model.type_of_decl(&decl)?,
         };
-        let decl = model.resolve_name(callee.get_position())?;
-        let ty = model.type_of_decl(&decl)?;
         let candidates = infer::vm::expand_callable_types_in_model(model, &ty);
         return (!candidates.is_empty()).then(|| {
             LuaType::from_vec(
@@ -5338,8 +5353,9 @@ fn array_len_condition(
 }
 
 /// The branches of a merge that can be taken: not those straight from a condition whose literal
-/// never goes that way (`1` being falsy in `a and 1 or b`). Only a merge drops such a path; code
-/// inside it keeps its types. All of them when none can be taken.
+/// never goes that way (`1` being falsy in `a and 1 or b`), nor those ending in a call that never
+/// returns (#122, #128: the member walk's counterpart of the decl walk's `TraceMode::MergeBranch`).
+/// Only a merge drops such a path; code inside it keeps its types. All of them when none can be taken.
 fn live_branches(model: &SemanticModel, tree: &FlowTree, branches: &[FlowId]) -> Vec<FlowId> {
     let live: Vec<FlowId> = branches
         .iter()
@@ -5357,6 +5373,7 @@ fn is_never_taken(model: &SemanticModel, tree: &FlowTree, branch: FlowId) -> boo
     let (cond, branch_is_true) = match tree.get_flow_node(branch).map(|node| &node.kind) {
         Some(FlowNodeKind::TrueCondition(cond)) => (cond, true),
         Some(FlowNodeKind::FalseCondition(cond)) => (cond, false),
+        Some(FlowNodeKind::CallExprStat(call)) => return call_stat_returns_never(model, call),
         _ => return false,
     };
     let Some((LuaExpr::LiteralExpr(literal), branch_is_true)) =

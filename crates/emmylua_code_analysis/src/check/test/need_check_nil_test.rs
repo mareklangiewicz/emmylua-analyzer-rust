@@ -2917,6 +2917,74 @@ mod test {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
+    /// #122, #128: a call that never returns ends its branch whether it is a local, a member
+    /// (`mod.fail()`) or a method (`obj:fail()`), and on a field's merge as on a local's. A call
+    /// that returns keeps its branch.
+    #[test]
+    fn test_never_returning_call_ends_its_branch() {
+        let mut wrong = Vec::new();
+        for (body, clean) in [
+            ("if #n < 2 then mod.fail() end return n[1].b", true),
+            ("if not v then mod.fail() end return v.b", true),
+            ("if not v then obj:fail() end return v.b", true),
+            ("if not o.v then fail() end return o.v.b", true),
+            ("if not o.v then mod.fail() end return o.v.b", true),
+            (
+                "if c then o.v = nil fail() else o.v = { b = '' } end return o.v.b",
+                true,
+            ),
+            (
+                "if c then o.v = nil mod.fail() else o.v = { b = '' } end return o.v.b",
+                true,
+            ),
+            // A call that returns, and no guard at all.
+            ("if #n < 2 then mod.ok() end return n[1].b", false),
+            ("if not v then mod.ok() end return v.b", false),
+            ("if not v then obj:ok() end return v.b", false),
+            ("if not o.v then ok() end return o.v.b", false),
+            ("if not o.v then mod.ok() end return o.v.b", false),
+            (
+                "if c then o.v = nil ok() else o.v = { b = '' } end return o.v.b",
+                false,
+            ),
+            ("return v.b", false),
+        ] {
+            let source = format!(
+                r#"
+                ---@class V
+                ---@field b string
+                ---@class O
+                ---@field v V?
+                local mod = {{}}
+                ---@return never
+                function mod.fail() error("x") end
+                function mod.ok() end
+                local obj = {{}}
+                ---@return never
+                function obj:fail() error("x") end
+                function obj:ok() end
+                ---@return never
+                local function fail() error("x") end
+                local function ok() end
+                ---@param n V[]
+                ---@param v V?
+                ---@param o O
+                ---@param c boolean
+                local function f(n, v, o, c)
+                    {body}
+                end
+                return f
+                "#
+            );
+            let diagnostics = check_source_with_std(&source);
+            let count = count_by_code(&diagnostics, DiagnosticCode::NeedCheckNil);
+            if (count == 0) != clean {
+                wrong.push(format!("{body}: {count} hit(s)"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
     /// A shrink the code shows ends the length a guard proved (#127): `table.remove(L)`, and
     /// `L[k] = nil` with a key that is not a constant. A call that only gets the list keeps it.
     #[test]
