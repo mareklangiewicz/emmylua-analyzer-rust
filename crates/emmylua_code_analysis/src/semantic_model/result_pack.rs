@@ -1,10 +1,10 @@
 //! Ordered Lua results. Each alternative keeps its fixed values and repeating tail.
 
 use emmylua_parser::{
-    LuaAstNode, LuaClosureExpr, LuaExpr, LuaLiteralToken, LuaReturnStat, LuaSyntaxId,
+    LuaAssignStat, LuaAstNode, LuaClosureExpr, LuaExpr, LuaLiteralToken, LuaReturnStat, LuaSyntaxId,
 };
 
-use crate::{LuaType, SemanticId, VariadicType};
+use crate::{DeclKind, LuaType, SemanticId, VariadicType};
 
 use super::{
     SemanticModel,
@@ -48,8 +48,9 @@ fn count_unknown(
         || forwards_unknown_count(model, &callee, seen)
 }
 
-/// Whether `callee` names a local function of this file with no declared returns, one of whose
-/// own `return`s ends in a call of unknown count: the values it forwards are not counted.
+/// Whether `callee` names a local function of this file with no declared returns, no `---@type`
+/// and no later write, one of whose own `return`s ends in a call of unknown count: the values it
+/// forwards are not counted.
 fn forwards_unknown_count(
     model: &SemanticModel<'_>,
     callee: &LuaExpr,
@@ -67,12 +68,36 @@ fn forwards_unknown_count(
     let Some(facts) = model.file_facts() else {
         return false;
     };
-    let Some(value) = facts
-        .decl_by_id(&owner)
-        .and_then(|decl| decl.value_expr_syntax)
-    else {
+    let Some(decl) = facts.decl_by_id(&owner) else {
         return false;
     };
+    let (DeclKind::Local { .. }, Some(value), None, None) = (
+        &decl.kind,
+        decl.value_expr_syntax,
+        decl.doc_type_syntax,
+        decl.multi_return_index,
+    ) else {
+        return false;
+    };
+    let Some(root) = model.syntax_tree().map(|tree| tree.get_red_root()) else {
+        return false;
+    };
+    let reassigned = model.decl_references(&owner).iter().any(|reference| {
+        reference.to_node_from_root(&root).is_some_and(|node| {
+            node.parent()
+                .and_then(LuaAssignStat::cast)
+                .is_some_and(|assign| {
+                    assign
+                        .get_var_and_expr_list()
+                        .0
+                        .iter()
+                        .any(|var| var.syntax() == &node)
+                })
+        })
+    });
+    if reassigned {
+        return false;
+    }
     if seen.contains(&value)
         || facts
             .signature_by_closure(value)
@@ -80,9 +105,8 @@ fn forwards_unknown_count(
     {
         return false;
     }
-    let Some(closure) = model
-        .syntax_tree()
-        .and_then(|tree| value.to_node_from_root(&tree.get_red_root()))
+    let Some(closure) = value
+        .to_node_from_root(&root)
         .and_then(LuaClosureExpr::cast)
     else {
         return false;
@@ -124,12 +148,24 @@ impl ResultPack {
         let ty = model.type_of_expr_at(expr.get_syntax_id(), expr.get_range().start());
         let resolve_aliases = matches!(expr, LuaExpr::CallExpr(_));
         if result_count_unknown(model, expr, &ty) {
-            return Self {
-                rows: vec![ResultRow {
-                    fixed: vec![ty.clone()],
-                    repeated: Some(ty),
-                }],
-            };
+            if matches!(ty, LuaType::Unknown | LuaType::Any) {
+                return Self {
+                    rows: vec![ResultRow {
+                        fixed: vec![ty.clone()],
+                        repeated: Some(ty),
+                    }],
+                };
+            }
+            // A wrapper (#125) keeps the values it gives before the call it forwards, whose
+            // placeholder ends a row; any number of unchecked values may follow.
+            let mut pack = Self::from_type(&ty, Some(model));
+            for row in &mut pack.rows {
+                if matches!(row.fixed.last(), Some(LuaType::Unknown)) {
+                    row.fixed.pop();
+                }
+                row.repeated.get_or_insert(LuaType::Unknown);
+            }
+            return pack;
         }
         Self::from_type(&ty, resolve_aliases.then_some(model))
     }

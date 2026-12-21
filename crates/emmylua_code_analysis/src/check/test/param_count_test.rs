@@ -740,3 +740,84 @@ fn test_wrapper_of_unknown_call_does_not_prove_a_missing_value() {
         }
     }
 }
+
+/// Review of #125: a wrapper's open count keeps the values it gives before the forwarded call
+/// and checks no value past them, and only an unannotated local that is never reassigned is
+/// followed. Each row: a body under its `---@return`, the code, and how often it reports.
+#[test]
+fn test_wrapper_of_unknown_call_keeps_its_own_values() {
+    for (ret, body, code, count) in [
+        // The values before the forwarded call still count, and nothing past them is checked.
+        (
+            "integer",
+            "return pre(1)",
+            DiagnosticCode::RedundantReturnValue,
+            1,
+        ),
+        (
+            "integer, string",
+            "return maybe(1)",
+            DiagnosticCode::ReturnTypeMismatch,
+            0,
+        ),
+        (
+            "integer, integer",
+            "return smaybe(1)",
+            DiagnosticCode::ReturnTypeMismatch,
+            1,
+        ),
+        // Not followed: reassigned, typed by `---@type`, a global, a multi-return slot.
+        (
+            "string, string",
+            "return reassigned(1)",
+            DiagnosticCode::MissingReturnValue,
+            1,
+        ),
+        (
+            "string, string",
+            "return typed(1)",
+            DiagnosticCode::MissingReturnValue,
+            1,
+        ),
+        (
+            "string, string",
+            "two(typed(1)) return '', ''",
+            DiagnosticCode::MissingParameter,
+            1,
+        ),
+        (
+            "string, string",
+            "return gwrap(1)",
+            DiagnosticCode::MissingReturnValue,
+            1,
+        ),
+    ] {
+        let source = format!(
+            r#"
+            local mod = require("no.such")
+            ---@param a integer
+            ---@param b integer
+            local function two(a, b) return a, b end
+            local function pre(x) return 1, 2, mod.get(x) end
+            local function maybe(x) if x then return 1 end return mod.get(x) end
+            local function smaybe(x) if x then return "s" end return mod.get(x) end
+            local reassigned = function(x) return mod.get(x) end
+            reassigned = function(x) return x end
+            ---@type fun(x: any): integer
+            local typed = function(x) return mod.get(x) end
+            function gwrap(x) return mod.get(x) end
+            ---@return {ret}
+            local function f()
+                {body}
+            end
+            return {{ f, two, pre, maybe, smaybe, reassigned, typed }}
+            "#
+        );
+        let diagnostics = check_source(&source);
+        assert_eq!(
+            count_by_code(&diagnostics, code),
+            count,
+            "{ret} / {body}: {diagnostics:?}"
+        );
+    }
+}
