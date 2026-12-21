@@ -1949,9 +1949,13 @@ fn array_index_with_known_len(
     offset: TextSize,
     loop_index: bool,
 ) -> Option<LuaType> {
+    let prefix = index_expr.get_prefix_expr()?;
     // `None`: a loop variable, guaranteed to be in `1..#arr` inside the loop body.
     let index = match index_expr.get_index_key()? {
         emmylua_parser::LuaIndexKey::Expr(_) if loop_index => None,
+        // `arr[#arr]` (#124): a length is a border, so the element at a length above 0 exists. It needs what
+        // index 1 needs: a proved length of at least 1.
+        emmylua_parser::LuaIndexKey::Expr(key) if is_length_of(model, &key, &prefix) => Some(1),
         emmylua_parser::LuaIndexKey::Integer(num) => match num.get_number_value() {
             emmylua_parser::NumberResult::Int(i) => Some(i),
             emmylua_parser::NumberResult::Uint(i) => Some(i as i64),
@@ -1960,7 +1964,6 @@ fn array_index_with_known_len(
         emmylua_parser::LuaIndexKey::Idx(i) => Some(i as i64),
         _ => return None,
     };
-    let prefix = index_expr.get_prefix_expr()?;
     let prefix_ty = match &prefix {
         LuaExpr::NameExpr(name_expr) => {
             let decl = model.resolve_name(name_expr.get_position())?;
@@ -1986,6 +1989,32 @@ fn array_index_with_known_len(
         }
     }
     (!bases.is_empty()).then(|| LuaType::from_vec(bases))
+}
+
+/// Whether `key` is `#prefix`: the length of the list it indexes, a name of the same declaration or the same member
+/// access (`same_member_access`, as a length guard on a member matches its read).
+fn is_length_of(model: &SemanticModel, key: &LuaExpr, prefix: &LuaExpr) -> bool {
+    let Some(LuaExpr::UnaryExpr(length)) = unparenthesized(key.clone()) else {
+        return false;
+    };
+    if length.get_op_token().map(|op| op.get_op()) != Some(UnaryOperator::OpLen) {
+        return false;
+    }
+    let (Some(operand), Some(prefix)) = (
+        length.get_expr().and_then(unparenthesized),
+        unparenthesized(prefix.clone()),
+    ) else {
+        return false;
+    };
+    match (&operand, &prefix) {
+        (LuaExpr::NameExpr(_), LuaExpr::NameExpr(name)) => model
+            .resolve_name(name.get_position())
+            .is_some_and(|decl| is_name_of_decl(model, &decl, &operand)),
+        (LuaExpr::IndexExpr(_), LuaExpr::IndexExpr(_)) => {
+            same_member_access(model, &operand, &prefix)
+        }
+        _ => false,
+    }
 }
 
 /// Returns whether a dynamic index expression is a numeric for-loop variable bounded by `#prefix`.

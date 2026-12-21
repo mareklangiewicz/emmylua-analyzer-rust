@@ -2862,6 +2862,56 @@ mod test {
         }
     }
 
+    /// #124: a proved length of at least 1 proves `L[#L]`, the last element, as it proves `L[1]`: the length of a
+    /// table is a border, so the element at a length above 0 exists. Only `#` of the indexed list itself counts.
+    #[test]
+    fn test_length_guard_proves_last_element() {
+        let mut wrong = Vec::new();
+        for (body, clean) in [
+            ("return #L > 0 and L[#L].x", true),
+            ("if #L < 1 then return end return L[#L].x", true),
+            ("if #L == 0 then return end return L[(#L)].x", true),
+            ("return #L >= 3 and L[#L].x", true),
+            // No proved length of at least 1, a shrink since, or not this list's length.
+            ("return L[#L].x", false),
+            ("return #L >= 0 and L[#L].x", false),
+            ("return #L <= 3 and L[#L].x", false),
+            (
+                "if #L < 1 then return end table.remove(L) return L[#L].x",
+                false,
+            ),
+            ("return #L > 0 and L[#L - 1].x", false),
+            ("return #L > 0 and other[#L].x", false),
+            ("return #other > 0 and L[#other].x", false),
+        ] {
+            for list in ["r", "o.r", "o.sub.r"] {
+                let source = format!(
+                    r#"
+                ---@class V
+                ---@field x string
+                ---@class O
+                ---@field r V[]
+                ---@field sub O
+                ---@param r V[]
+                ---@param other V[]
+                ---@param o O
+                local function f(r, other, o)
+                    {}
+                end
+                return f
+                "#,
+                    body.replace('L', list)
+                );
+                let diagnostics = check_source_with_std(&source);
+                let count = count_by_code(&diagnostics, DiagnosticCode::NeedCheckNil);
+                if (count == 0) != clean {
+                    wrong.push(format!("{list}: {body}: {count} hit(s)"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
     /// A shrink the code shows ends the length a guard proved (#127): `table.remove(L)`, and
     /// `L[k] = nil` with a key that is not a constant. A call that only gets the list keeps it.
     #[test]
