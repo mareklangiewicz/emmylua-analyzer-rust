@@ -2089,7 +2089,52 @@ fn call_stat_returns_never(
     if let Some(ty) = call_signature_return(model, &call_expr) {
         return ty.is_never();
     }
-    false
+    member_call_returns_never(model, &call_expr)
+}
+
+/// Whether a member call statement `mod.f()` or `obj:m()` never returns, by its declaration (#122): `mod` is a
+/// local table of this file whose only write of `f` here is a closure declaring `---@return never`, with no
+/// overloads. Narrower than a name call on purpose, and only for a call statement, not a condition: a member is
+/// reassigned, overloaded or read through a union or an alias far more often than a local is.
+fn member_call_returns_never(model: &SemanticModel, call: &emmylua_parser::LuaCallExpr) -> bool {
+    (|| {
+        let LuaExpr::IndexExpr(callee) = call.get_prefix_expr()? else {
+            return None;
+        };
+        let LuaExpr::NameExpr(owner_name) = callee.get_prefix_expr()? else {
+            return None;
+        };
+        let owner = model.resolve_name(owner_name.get_position())?;
+        if !matches!(&owner, SemanticId::Decl(key) if key.file_id == model.file_id()) {
+            return None;
+        }
+        let emmylua_parser::LuaIndexKey::Name(key) = callee.get_index_key()? else {
+            return None;
+        };
+        let facts = model.file_facts()?;
+        let mut writes = facts.members_of_owner_named(&owner, key.get_name_text());
+        let value = writes.next()?.value_syntax?;
+        if writes.next().is_some() {
+            return None;
+        }
+        let signature = facts.signature_by_closure(value)?;
+        if !signature.declares_returns()
+            || signature
+                .docs
+                .as_ref()
+                .is_some_and(|docs| !docs.overloads.is_empty())
+        {
+            return None;
+        }
+        let shell = model.analysis().signature_return(model.file_id(), value)?;
+        Some(
+            model
+                .analysis()
+                .type_shell_lua_in(model.file_id(), &shell, &[])
+                .is_never(),
+        )
+    })()
+    .unwrap_or(false)
 }
 
 /// Whether a condition branch is unreachable: the call returns `never`, or a `false`/`true` constant makes one side unreachable.
@@ -4564,24 +4609,13 @@ fn resolve_callable_closure(
 ) -> Option<(FileId, emmylua_parser::LuaSyntaxId)> {
     let mut visited = HashSet::new();
     loop {
-        // A member (`function mod.f()`, `function obj:m()`) by its write's value, as a decl by its initializer.
-        let (file_id, value_syntax) = match &decl {
-            SemanticId::Decl(key) => (
-                key.file_id,
-                model
-                    .file_facts_of(key.file_id)?
-                    .decl_by_id(&decl)?
-                    .value_expr_syntax?,
-            ),
-            SemanticId::Member(key) => (
-                key.file_id,
-                model
-                    .file_facts_of(key.file_id)?
-                    .member_by_id(&decl)?
-                    .value_syntax?,
-            ),
-            _ => return None,
+        let SemanticId::Decl(decl_key) = &decl else {
+            return None;
         };
+        let file_id = decl_key.file_id;
+        let facts = model.file_facts_of(file_id)?;
+        let decl_info = facts.decl_by_id(&decl)?;
+        let value_syntax = decl_info.value_expr_syntax?;
         let tree = model.syntax_tree_of(file_id)?;
         let node = value_syntax.to_node_from_root(&tree.get_red_root())?;
         if emmylua_parser::LuaClosureExpr::cast(node.clone()).is_some() {
@@ -4598,21 +4632,16 @@ fn resolve_callable_closure(
     }
 }
 
-/// The declaration or member a call's callee names: `f()`, `mod.f()` or `obj:m()` (#122).
-fn callee_id(model: &SemanticModel, call: &emmylua_parser::LuaCallExpr) -> Option<SemanticId> {
-    match call.get_prefix_expr()? {
-        LuaExpr::NameExpr(name) => model.resolve_name(name.get_position()),
-        LuaExpr::IndexExpr(index) => model.resolve_member(&index)?.member_id,
-        _ => None,
-    }
-}
-
 /// Original signature at the call site (already followed through alias chains).
 fn call_signature(
     model: &SemanticModel,
     call: &emmylua_parser::LuaCallExpr,
 ) -> Option<(FileId, emmylua_parser::LuaSyntaxId, Signature)> {
-    let (file_id, closure_syntax) = resolve_callable_closure(model, callee_id(model, call)?)?;
+    let LuaExpr::NameExpr(callee_name) = call.get_prefix_expr()? else {
+        return None;
+    };
+    let decl = model.resolve_name(callee_name.get_position())?;
+    let (file_id, closure_syntax) = resolve_callable_closure(model, decl)?;
     let facts = model.file_facts_of(file_id)?;
     let signature = facts.signature_by_closure(closure_syntax)?.clone();
     Some((file_id, closure_syntax, signature))
@@ -4624,10 +4653,11 @@ fn call_signature_return(
     call: &emmylua_parser::LuaCallExpr,
 ) -> Option<LuaType> {
     let Some((file_id, closure_syntax, signature)) = call_signature(model, call) else {
-        let ty = match callee_id(model, call)? {
-            member @ SemanticId::Member(_) => model.type_of_member(&member)?,
-            decl => model.type_of_decl(&decl)?,
+        let LuaExpr::NameExpr(callee) = call.get_prefix_expr()? else {
+            return None;
         };
+        let decl = model.resolve_name(callee.get_position())?;
+        let ty = model.type_of_decl(&decl)?;
         let candidates = infer::vm::expand_callable_types_in_model(model, &ty);
         return (!candidates.is_empty()).then(|| {
             LuaType::from_vec(

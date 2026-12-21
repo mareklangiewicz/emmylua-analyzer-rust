@@ -2948,6 +2948,16 @@ mod test {
                 false,
             ),
             ("return v.b", false),
+            // A member that is reassigned, overloaded, read through an alias, or called as a
+            // condition is not trusted to end its branch.
+            ("if not v then rmod.fail() end return v.b", false),
+            ("if not v then cmod.fail() end return v.b", false),
+            ("if not v then omod.fail(true) end return v.b", false),
+            ("if not v then alias.fail() end return v.b", false),
+            (
+                "if M.check() then print(1) else if not v then return end end return v.b",
+                false,
+            ),
         ] {
             let source = format!(
                 r#"
@@ -2966,6 +2976,26 @@ mod test {
                 ---@return never
                 local function fail() error("x") end
                 local function ok() end
+                local rmod = {{}}
+                ---@return never
+                function rmod.fail() error("x") end
+                rmod.fail = function() end
+                local cmod = {{}}
+                ---@return never
+                function cmod.fail() error("x") end
+                if os.getenv("X") then cmod.fail = function() end end
+                local omod = {{}}
+                ---@overload fun(soft: true): nil
+                ---@param soft? boolean
+                ---@return never
+                function omod.fail(soft) error("x") end
+                local other = {{}}
+                function other.fail() end
+                local alias = mod
+                alias = other
+                local M = {{}}
+                function M.check() end
+                M.check = function() return true end
                 ---@param n V[]
                 ---@param v V?
                 ---@param o O
