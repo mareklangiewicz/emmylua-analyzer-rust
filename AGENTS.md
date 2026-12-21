@@ -74,7 +74,8 @@ same verdict as a local run:
 
 1. Narrow loop: a red test first, then `gndx emmylua test --filter=…` (locally only in a worktree that has
    built, else `--ci`); `probe`, `reduce`; `gndx emmylua fmt` formats.
-2. Commit (`*.md` may stay uncommitted: CI builds commits, and only code must be committed). A commit that makes a
+2. Commit: only a commit installs (`*.md` may stay uncommitted). `ci`, `judge` and `test --ci` also take
+   uncommitted code, as a snapshot commit. A commit that makes a
    diagnostic report less gets the Correctness stage of `myreview` now, before its first judge: on 2026-12-21 the
    review changed all four such commits, and each judge started beside it was thrown away. Each shape it must still
    report goes into neospector's `data/emmylua-corpus/must-report/` as a `--> code: message` line, which the judge
