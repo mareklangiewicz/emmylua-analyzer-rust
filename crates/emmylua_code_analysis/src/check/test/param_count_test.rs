@@ -672,6 +672,9 @@ fn test_bare_vararg_return_takes_any_count() {
         ("---@type fun(): string, ...", "'', 1, 2", 0, 0),
         // Controls: the values before the pack still count.
         ("---@type fun(): string, ...", "", 0, 1),
+        // A bare `...` before another value is one slot, as `...any` there is.
+        ("---@type fun(): ..., string", "'x'", 0, 1),
+        ("---@type fun(): ..., string", "1, 'x'", 0, 0),
         ("---@type fun(): any", "1, 2", 1, 0),
     ] {
         let source = format!("{doc}\nlocal f = function() return {returned} end\nreturn f");
