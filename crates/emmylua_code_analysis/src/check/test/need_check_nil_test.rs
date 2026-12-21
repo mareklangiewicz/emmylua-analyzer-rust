@@ -4,7 +4,7 @@ mod test {
     use lsp_types::NumberOrString;
     use tokio_util::sync::CancellationToken;
 
-    use crate::check::test::{check_source, count_by_code};
+    use crate::check::test::{check_source, check_source_with_std, count_by_code};
     use crate::{DiagnosticCode, FileId, LuaType, VirtualWorkspace};
 
     // 判空后的命名 cast 可以重新加入 nil, 成员投影不得再次使用旧 guard 将其移除.
@@ -2860,6 +2860,100 @@ mod test {
                 "{body}: {diagnostics:?}"
             );
         }
+    }
+
+    /// A shrink the code shows ends the length a guard proved (#127): `table.remove(L)`, and
+    /// `L[k] = nil` with a key that is not a constant. A call that only gets the list keeps it.
+    #[test]
+    fn test_visible_shrink_ends_the_length_guard() {
+        let mut wrong = Vec::new();
+        for (body, clean) in [
+            (
+                "if #L < 1 then return end table.remove(L) return L[1].x",
+                false,
+            ),
+            (
+                "if #L < 1 then return end table.remove(L, 1) return L[1].x",
+                false,
+            ),
+            (
+                "if #L < 1 then return end local v = table.remove(L) return L[1].x",
+                false,
+            ),
+            ("if #L < 1 then return end L[#L] = nil return L[1].x", false),
+            ("if #L < 1 then return end L[i] = nil return L[1].x", false),
+            ("if #L < 1 then return end L[1] = nil return L[1].x", false),
+            (
+                "if #L < 1 then return end if flag then table.remove(L) end return L[1].x",
+                false,
+            ),
+            (
+                "if #L < 2 then return end table.remove(L) return #L > 0 and L[2].x",
+                false,
+            ),
+            // The guard comes after the shrink, or proves again after it.
+            (
+                "table.remove(L) if #L < 1 then return end return L[1].x",
+                true,
+            ),
+            (
+                "if #L < 1 then return end table.remove(L) if #L < 1 then return end return L[1].x",
+                true,
+            ),
+            (
+                "if #L < 2 then return end table.remove(L) return #L > 0 and L[1].x",
+                true,
+            ),
+            // Not a shrink, or not of this list.
+            (
+                "if #L < 1 then return end table.remove(other) return L[1].x",
+                true,
+            ),
+            (
+                "if #L < 1 then return end other[#other] = nil return L[1].x",
+                true,
+            ),
+            (
+                "if #L < 1 then return end table.insert(L, L[1]) return L[1].x",
+                true,
+            ),
+            ("if #L < 1 then return end L[i] = L[1] return L[1].x", true),
+            ("if #L < 2 then return end L[2] = nil return L[1].x", true),
+            ("if #L < 1 then return end cb(L) return L[1].x", true),
+            (
+                "if #L < 1 then return end local t = { remove = cb } t.remove(L) return L[1].x",
+                true,
+            ),
+        ] {
+            for list in ["r", "o.r", "o.sub.r"] {
+                let source = format!(
+                    r#"
+                ---@class V
+                ---@field x string
+                ---@class O
+                ---@field r V[]
+                ---@field sub O
+                ---@param r V[]
+                ---@param other V[]
+                ---@param o O
+                ---@param i integer
+                ---@param flag boolean
+                ---@param cb fun(l: V[])
+                local function f(r, other, o, i, flag, cb)
+                    {}
+                end
+                return f
+                "#,
+                    body.replace('L', list)
+                );
+                let diagnostics = check_source_with_std(&source);
+                let count = count_by_code(&diagnostics, DiagnosticCode::NeedCheckNil);
+                if (count == 0) != clean {
+                    wrong.push(format!("{list}: {body}: {count} hit(s)"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     /// Code in a branch its literal condition never takes keeps its types: only a merge drops it.

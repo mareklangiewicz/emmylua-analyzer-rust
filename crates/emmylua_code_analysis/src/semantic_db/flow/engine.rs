@@ -22,7 +22,7 @@ use super::{
     stats::{
         bind_multi_return_refs, check_local_immutable, check_value_expr_is_check_expr,
         finish_entered_loop_post_flow, get_local_decl_ids, get_var_decl_ids, get_var_member_ids,
-        static_literal_truthiness, static_number_value,
+        shrunk_lists, static_literal_truthiness, static_number_value,
     },
 };
 use crate::semantic_db::def::SemanticId;
@@ -621,6 +621,13 @@ impl<'a, 'b> BindEngine<'a, 'b> {
         }
     }
 
+    /// Record on `flow_id` each list its statement visibly shrinks (`shrunk_lists`).
+    fn add_shrinks(&mut self, flow_id: FlowId, exprs: &[LuaExpr], vars: &[LuaVarExpr]) {
+        for list in shrunk_lists(self.binder, exprs, vars) {
+            self.binder.add_effect(flow_id, FlowEffect::Shrink { list });
+        }
+    }
+
     fn evaluate_while_stat(&mut self, while_stat: LuaWhileStat, current: FlowId) -> Step {
         let pre_while_label = self.binder.create_loop_label();
         let after_while_label = self.binder.create_branch_label();
@@ -961,6 +968,7 @@ impl<'a, 'b> BindEngine<'a, 'b> {
                     local_stat.get_position(),
                     local_flow_id,
                 );
+                self.add_shrinks(local_flow_id, &values, &[]);
                 Step::Done(local_flow_id)
             }
             Continuation::AssignDone {
@@ -1009,6 +1017,7 @@ impl<'a, 'b> BindEngine<'a, 'b> {
                     assign_stat.get_position(),
                     flow_id,
                 );
+                self.add_shrinks(flow_id, &values, &vars);
                 Step::Done(flow_id)
             }
             Continuation::ReturnDone { current } => {
@@ -1026,6 +1035,9 @@ impl<'a, 'b> BindEngine<'a, 'b> {
                         .binder
                         .create_node(FlowNodeKind::CallExprStat(call_expr_stat.to_ptr()));
                     self.binder.add_antecedent(flow_id, current);
+                    if let Some(call_expr) = call_expr_stat.get_call_expr() {
+                        self.add_shrinks(flow_id, &[LuaExpr::CallExpr(call_expr)], &[]);
+                    }
                     Step::Done(flow_id)
                 }
                 CallStatKind::Error => {

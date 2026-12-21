@@ -1,6 +1,6 @@
 use emmylua_parser::{
-    BinaryOperator, LuaAstNode, LuaExpr, LuaLiteralToken, LuaLocalName, LuaVarExpr, NumberResult,
-    UnaryOperator,
+    BinaryOperator, LuaAstNode, LuaCallExpr, LuaClosureExpr, LuaExpr, LuaIndexKey, LuaLiteralToken,
+    LuaLocalName, LuaSyntaxId, LuaVarExpr, NumberResult, UnaryOperator,
 };
 use rowan::TextSize;
 
@@ -24,6 +24,79 @@ pub(super) fn check_value_expr_is_check_expr(value_expr: LuaExpr) -> bool {
         LuaExpr::CallExpr(call) => call.is_type(),
         _ => false, // Other expressions can be checked
     }
+}
+
+/// The lists a statement visibly shrinks (#127): the first argument of each `table.remove(...)`
+/// in `exprs` outside a closure, then each target `list[k]` with a key that is not a constant
+/// and a `nil` value. A call that only gets the list may shrink it too, but is not counted: that
+/// would end most length guards (Marek, 2026-12-21).
+pub(super) fn shrunk_lists(
+    binder: &FlowBinder<'_>,
+    exprs: &[LuaExpr],
+    vars: &[LuaVarExpr],
+) -> Vec<LuaSyntaxId> {
+    let mut lists = Vec::new();
+    for expr in exprs {
+        let calls = std::iter::once(expr.syntax().clone())
+            .chain(expr.syntax().descendants().skip(1))
+            .filter_map(LuaCallExpr::cast);
+        for call in calls {
+            let in_closure = call
+                .syntax()
+                .ancestors()
+                .take_while(|node| node != expr.syntax())
+                .any(|node| LuaClosureExpr::cast(node).is_some());
+            if !in_closure
+                && is_table_remove(binder, &call)
+                && let Some(list) = call.get_args_list().and_then(|args| args.get_args().next())
+            {
+                lists.push(list.get_syntax_id());
+            }
+        }
+    }
+    for (i, var) in vars.iter().enumerate() {
+        let LuaVarExpr::IndexExpr(index_expr) = var else {
+            continue;
+        };
+        // A missing value is nil, unless the last one is a call or `...` that may fill it.
+        let gets_nil = match exprs.get(i) {
+            Some(value) => is_nil_literal(value),
+            None => exprs
+                .last()
+                .is_none_or(|last| !matches!(last, LuaExpr::CallExpr(_)) && !is_dots(last)),
+        };
+        if gets_nil
+            && matches!(index_expr.get_index_key(), Some(LuaIndexKey::Expr(_)))
+            && let Some(list) = index_expr.get_prefix_expr()
+        {
+            lists.push(list.get_syntax_id());
+        }
+    }
+    lists
+}
+
+/// Whether `call` is `table.remove(...)` on the global `table`.
+fn is_table_remove(binder: &FlowBinder<'_>, call: &LuaCallExpr) -> bool {
+    let Some(LuaExpr::IndexExpr(callee)) = call.get_prefix_expr() else {
+        return false;
+    };
+    let Some(LuaExpr::NameExpr(table)) = callee.get_prefix_expr() else {
+        return false;
+    };
+    matches!(callee.get_index_key(), Some(LuaIndexKey::Name(name)) if name.get_name_text() == "remove")
+        && table.get_name_text().as_deref() == Some("table")
+        && binder
+            .facts
+            .find_visible_decl_before_offset("table", table.get_position())
+            .is_none()
+}
+
+fn is_nil_literal(expr: &LuaExpr) -> bool {
+    matches!(expr, LuaExpr::LiteralExpr(literal) if matches!(literal.get_literal(), Some(LuaLiteralToken::Nil(_))))
+}
+
+fn is_dots(expr: &LuaExpr) -> bool {
+    matches!(expr, LuaExpr::LiteralExpr(literal) if matches!(literal.get_literal(), Some(LuaLiteralToken::Dots(_))))
 }
 
 pub(super) fn get_local_decl_ids(

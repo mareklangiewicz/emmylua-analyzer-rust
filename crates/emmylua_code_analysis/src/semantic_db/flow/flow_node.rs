@@ -34,6 +34,9 @@ pub enum FlowEffect {
     TagCast(LuaAstPtr<LuaDocTagCast>),
     /// `--[[@as T]]` inline assertion (no key expression; directly replaces the expression type).
     AsCast(LuaAstPtr<LuaDocTagAs>),
+    /// The statement visibly shrinks the list `list` (`table.remove(list)`, `list[k] = nil`): a
+    /// length proved before it no longer holds (#127).
+    Shrink { list: emmylua_parser::LuaSyntaxId },
 }
 
 /// Unique identifier for flow nodes

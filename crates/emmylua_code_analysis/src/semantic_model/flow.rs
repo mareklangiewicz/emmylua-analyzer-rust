@@ -3407,6 +3407,15 @@ fn trace_decl_uncached(
             }
             _ => {}
         }
+        // An assignment of `decl` has left the loop above, so a shrink here is of the old value.
+        if matches!(
+            purpose,
+            DeclTracePurpose::ReadValue { .. } | DeclTracePurpose::ReadContract(_)
+        ) && shrinks_list(model, tree, current, |list| {
+            is_name_of_decl(model, decl, list)
+        }) {
+            path.push_narrowing(Narrowing::Shrunk);
+        }
 
         match &node.antecedent {
             None => {
@@ -3777,6 +3786,14 @@ fn trace_member_uncached(
             }
             _ => {}
         }
+        if !path.ignore_guards
+            && let Some(access) = access
+            && shrinks_list(model, tree, current, |list| {
+                same_member_access(model, list, &LuaExpr::IndexExpr(access.clone()))
+            })
+        {
+            path.push_narrowing(Narrowing::Shrunk);
+        }
 
         match &node.antecedent {
             None => {
@@ -3847,6 +3864,8 @@ enum Narrowing {
     },
     /// Array-length guards like `#arr == n` / `#arr > n`: the bounds they prove on the path.
     ArrayLen([LuaArrayLen; 2]),
+    /// A visible shrink of the list (`FlowEffect::Shrink`): every length proved before it is gone.
+    Shrunk,
 }
 
 /// After hitting a base type, apply the path state in program order, earliest guard or cast first:
@@ -3913,6 +3932,7 @@ fn apply_narrowing(model: &SemanticModel, mut ty: LuaType, narrowing: &Narrowing
             }
             ty
         }
+        Narrowing::Shrunk => ty.without_array_len(),
         Narrowing::Truthy => remove_falsy(ty),
         Narrowing::Falsy => remove_truthy(ty),
         Narrowing::NotNil => remove_type(ty, &LuaType::Nil),
@@ -5321,6 +5341,35 @@ fn is_never_taken(model: &SemanticModel, tree: &FlowTree, branch: FlowId) -> boo
 fn is_name_of_decl(model: &SemanticModel, decl: &SemanticId, expr: &LuaExpr) -> bool {
     matches!(expr, LuaExpr::NameExpr(name_expr)
         if model.resolve_name(name_expr.get_position()).as_ref() == Some(decl))
+}
+
+/// Whether the statement at `flow_id` visibly shrinks a list that `is_list` accepts
+/// (`FlowEffect::Shrink`, #127).
+fn shrinks_list(
+    model: &SemanticModel,
+    tree: &FlowTree,
+    flow_id: FlowId,
+    is_list: impl Fn(&LuaExpr) -> bool,
+) -> bool {
+    let mut lists = tree
+        .get_flow_effects(flow_id)
+        .iter()
+        .filter_map(|effect| match effect {
+            FlowEffect::Shrink { list } => Some(*list),
+            _ => None,
+        })
+        .peekable();
+    if lists.peek().is_none() {
+        return false;
+    }
+    let Some(root) = model.syntax_tree().map(|tree| tree.get_red_root()) else {
+        return false;
+    };
+    lists.any(|list| {
+        list.to_node_from_root(&root)
+            .and_then(LuaExpr::cast)
+            .is_some_and(|list| is_list(&list))
+    })
 }
 
 /// Get a local variable's initializer expression (one level only, does not follow alias chains).
@@ -7176,6 +7225,14 @@ fn decl_branch_is_pure(
             }
             _ => {}
         }
+        if matches!(
+            purpose,
+            DeclTracePurpose::ReadValue { .. } | DeclTracePurpose::ReadContract(_)
+        ) && shrinks_list(model, tree, current, |list| {
+            is_name_of_decl(model, decl, list)
+        }) {
+            return false;
+        }
         match node.antecedent.as_ref() {
             Some(FlowAntecedent::Single(next)) => current = *next,
             Some(FlowAntecedent::Multiple(_)) | None => return false,
@@ -7312,6 +7369,13 @@ fn member_branch_is_pure(
             }
             FlowNodeKind::TagCast(_) | FlowNodeKind::AsCast(_) => return false,
             _ => {}
+        }
+        if let Some(access) = access
+            && shrinks_list(model, tree, current, |list| {
+                same_member_access(model, list, &LuaExpr::IndexExpr(access.clone()))
+            })
+        {
+            return false;
         }
         match node.antecedent.as_ref() {
             Some(FlowAntecedent::Single(next)) => current = *next,
