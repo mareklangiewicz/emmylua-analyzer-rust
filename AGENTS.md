@@ -73,14 +73,15 @@ same verdict as a local run:
 ## The gated path (the only one; #1 links here)
 
 1. Narrow loop: a red test first, then `gndx emmylua test --filter=…` (locally only in a worktree that has
-   built, else `--ci`); `probe`, `reduce`.
-2. Commit (`*.md` may stay uncommitted: CI builds commits, and only code must be committed).
+   built, else `--ci`); `probe`, `reduce`; `gndx emmylua fmt` formats.
+2. Commit (`*.md` may stay uncommitted: CI builds commits, and only code must be committed). A commit that makes a
+   diagnostic report less gets the Correctness stage of `myreview` now, before its first judge: on 2026-12-21 the
+   review changed all four such commits, and each judge started beside it was thrown away. Each shape it must still
+   report goes into neospector's `data/emmylua-corpus/must-report/` as a `--> code: message` line, which the judge
+   checks; `gndx emmylua laws` checks them against the installed build in a second.
 3. `gndx emmylua judge`: one CI round (build, test, lint), one CI corpus run of that build, and the diff
-   against the corpus base set (`gndx emmylua corpus bases`), tagged against upstream and 0.25.1. PASS = no added hit upstream lacks. A FAIL
+   against the installed build's gate run (else the base set's, `gndx emmylua corpus bases`), tagged against upstream and 0.25.1. PASS = no added hit upstream lacks. A FAIL
    lists the added lines: reduce each one, fix, back to 1.
-   The judge lets removed hits pass, so a commit that makes a diagnostic report less also gets the Correctness stage
-   of `myreview` before step 4, and each shape it must still report goes into neospector's
-   `data/emmylua-corpus/must-report/` as a `--> code: message` line, which the judge checks.
 4. `gndx builds emmylua install --ci --with-gate`, then `gndx gate all` and `gndx nvim dev check emmylua`
    on the Lua repos. Agents run these without asking. After an upstream merge, move the corpus base set
    to the new runs: `gndx emmylua corpus bases --set=…`.
