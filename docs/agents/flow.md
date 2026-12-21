@@ -93,8 +93,9 @@ Assumptions:
   had no owner arm; `narrow_member_condition` now turns `<access>.k` into `MemberTruthy`, as
   `direct_narrow_condition` does for a local (test `test_member_test_narrows_a_member_owner`).
 - **G2.** An `Unreachable` node returns the entry type like `Start`. Unlike `walk_decl`,
-  the member walk has no `TraceMode::MergeBranch`, so a branch that ends at `Unreachable` still
-  contributes to a merge. Not yet tied to a bug: note it when placing one.
+  the member walk has no `TraceMode::MergeBranch`. Its merge drops a branch whose last node is a
+  call that never returns (`live_branches`, #122, #128), but a branch with dead code after such a
+  call, or one that ends at `Unreachable`, still contributes to a merge.
 
 ## 4. Merges (`walk_member`, flow.rs)
 
@@ -106,7 +107,7 @@ At a `Multiple` antecedent:
    `None` (cycle, unknown node) is skipped; a `never` branch adds nothing (`merge_types` drops
    it, as the decl walk does).
    A branch straight from a literal condition that never goes that way (`1` being falsy in
-   `a and 1 or b`) is dropped first (`live_branches`). An array keeps only the length bound that
+   `a and 1 or b`), or one ending in a call that never returns (G2), is dropped first (`live_branches`). An array keeps only the length bound that
    every branch proves (`merge_types`).
 
 Assumptions:
@@ -256,6 +257,7 @@ Status at 2026-11-20 (fork c60fdcd9, upstream main 70dbcf4d), each checked with 
    checker case gives +95 `need-check-nil`, almost all false on module unions (`(M|{…})`, a
    required module's literal component lacks the key). It is blocked on #48 / A3.
 4. **Guard sources (G1, G1b, G2): #42, 1361.** 1361 is fixed on the fork (upstream draft open),
-   G1b is fixed in 50b21557, and #42 is gone upstream. G2 is still not tied to any bug.
+   G1b is fixed in 50b21557, and #42 is gone upstream. G2 was #128, fixed with #122 for a branch
+   that ends in the never-returning call.
 5. **Outside flow: #9 and the colon-call range.** These are separate issues: #9 is open, and the
    colon-call range has no issue yet.
