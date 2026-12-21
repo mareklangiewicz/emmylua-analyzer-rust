@@ -72,6 +72,10 @@ From the read's flow node, walk antecedents:
 - `TagCast`: push a `CastOp` with the narrowing count when met. A cast of the read's owner
   (`---@cast t T` for `t.x`) pushes `CastOp::Narrow(T's field)`: `finalize` narrows whatever the
   walk ends on to it (`narrow_to`, #114).
+- A statement with a `FlowEffect::Shrink` of the traced list (`table.remove(L)`, `L[k] = nil` with a key that is
+  not a constant; the builder's `shrunk_lists`): push `Narrowing::Shrunk`, which drops the array length that the
+  guards and base before it proved (#127). The decl walk does it too, and so do both purity checks of §4. A call
+  that only gets the list is no shrink, on purpose.
 - `Start`/`Unreachable` or no antecedent: the entry type, finalized with the whole path.
 
 `finalize` applies casts and guards in program order (far to near).
