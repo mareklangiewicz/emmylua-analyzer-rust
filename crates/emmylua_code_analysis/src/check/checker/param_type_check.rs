@@ -19,6 +19,7 @@ use crate::semantic_model::infer::function_solver::functions_compatible;
 use crate::semantic_model::infer::unify;
 use crate::semantic_model::infer::vm::{InferVm, unify_call_bindings};
 use crate::semantic_model::render::humanize_type;
+use crate::semantic_model::result_pack::ResultPack;
 use crate::semantic_model::table_constructor::table_expr;
 use crate::semantic_model::type_check::{check_type_at, is_compatible};
 use crate::semantic_model::{SemanticModel, type_eval};
@@ -574,6 +575,7 @@ fn check_candidate(
         semantic_model,
         align.explicit_params(params),
         align.explicit_args(args),
+        args.last(),
         func.is_variadic(),
         &mut bindings,
         &constraints,
@@ -620,16 +622,20 @@ fn cached_arg_type(
         .unwrap_or(LuaType::Unknown)
 }
 
+/// `last_arg` is the call's last argument, also when it is a dot call's receiver and so not in
+/// `args`: a call there spreads its results into the params past `args`.
 fn check_arg_pairs(
     semantic_model: &SemanticModel<'_>,
     params: &[(String, Option<LuaType>)],
     args: &[LuaExpr],
+    last_arg: Option<&LuaExpr>,
     is_variadic: bool,
     bindings: &mut unify::TplBindings,
     constraints: &unify::TplBindings,
     arg_types: Option<&[LuaType]>,
 ) -> Vec<Mismatch> {
     let mut out = Vec::new();
+    let mut spread: Option<ResultPack> = None;
     for (index, (name, param_ty)) in params.iter().enumerate() {
         let is_vararg_slot = is_variadic && index + 1 == params.len();
         if is_vararg_slot {
@@ -771,14 +777,27 @@ fn check_arg_pairs(
         let Some(param_ty) = param_ty else {
             continue;
         };
-        let Some(arg) = args.get(index) else {
-            continue;
-        };
-        let arg_ty = cached_arg_type(semantic_model, args, arg_types, index);
-        // A fixed parameter takes the call argument's FIRST value: `g(f(), 1)`.
-        let arg_ty = match (arg, arg_ty.is_multi_return()) {
-            (LuaExpr::CallExpr(_), true) => arg_ty.get_result_slot_type(0).unwrap_or(LuaType::Nil),
-            _ => arg_ty,
+        let (arg, arg_ty) = if let Some(arg) = args.get(index) {
+            let arg_ty = cached_arg_type(semantic_model, args, arg_types, index);
+            // A fixed parameter takes the call argument's FIRST value: `g(f(), 1)`.
+            let arg_ty = match (arg, arg_ty.is_multi_return()) {
+                (LuaExpr::CallExpr(_), true) => {
+                    arg_ty.get_result_slot_type(0).unwrap_or(LuaType::Nil)
+                }
+                _ => arg_ty,
+            };
+            (arg, arg_ty)
+        } else {
+            // The params past the arguments take a last call's later results, from its second:
+            // `g(1, f())` (#109). One that no row of results surely reaches is `param_count`'s.
+            let Some(arg @ LuaExpr::CallExpr(_)) = last_arg else {
+                break;
+            };
+            let results = spread.get_or_insert_with(|| ResultPack::from_expr(semantic_model, arg));
+            let Some(arg_ty) = results.certain_slot(index - args.len() + 1) else {
+                break;
+            };
+            (arg, arg_ty)
         };
         let arg_ty = normalize_arg_for_check(semantic_model, &arg_ty);
         let call_arg_ty = call_argument_type(semantic_model, arg, &arg_ty);

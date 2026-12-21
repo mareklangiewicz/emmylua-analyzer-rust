@@ -224,6 +224,17 @@ impl ResultPack {
         Some(LuaType::from_vec(types))
     }
 
+    /// The value at this position in the alternatives that surely give one. A repeating tail gives
+    /// any number of values, also none: `s:match('(%d)')` returns `string?...`, here one value.
+    pub(crate) fn certain_slot(&self, index: usize) -> Option<LuaType> {
+        let types: Vec<_> = self
+            .rows
+            .iter()
+            .filter_map(|row| row.fixed.get(index).cloned())
+            .collect();
+        (!types.is_empty()).then(|| LuaType::from_vec(types))
+    }
+
     pub(crate) fn values_mut(&mut self) -> impl Iterator<Item = &mut LuaType> {
         self.rows
             .iter_mut()

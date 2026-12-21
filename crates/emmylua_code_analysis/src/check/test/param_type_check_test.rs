@@ -9,7 +9,8 @@ mod test {
     use tokio_util::sync::CancellationToken;
 
     use crate::check::test::{
-        check_source, check_source_with_emmyrc, messages_by_code, texts_by_code,
+        check_source, check_source_with_emmyrc, check_source_with_std, messages_by_code,
+        texts_by_code,
     };
     use crate::{DiagnosticCode, Emmyrc, LuaType, VirtualWorkspace};
 
@@ -6119,5 +6120,116 @@ mod test {
             &source[u32::from(range.start()) as usize..u32::from(range.end()) as usize],
             "delay"
         );
+    }
+
+    /// A last call's results past the first are checked against the params they fill (#109).
+    #[test]
+    fn test_last_call_results_fill_the_next_params() {
+        let prelude = r#"
+            ---@return string?
+            ---@return string?
+            ---@return integer?
+            local function open() return nil, 'x', 2 end
+            ---@return string, integer
+            local function pair() return 'a', 1 end
+            ---@return string
+            local function one() return 'a' end
+            ---@return string, any
+            local function loose() return 'a', 1 end
+            ---@return string, string ...
+            local function many() return 'a', 'b', 'c' end
+            ---@return string, string, string ...
+            local function tail() return 'a', 'b' end
+            ---@type (fun(): integer, integer)|(fun(): integer, string)
+            local rows
+            ---@type any
+            local unknown
+
+            ---@param act any
+            ---@param msg string?
+            ---@param loc table?
+            local function truthy(act, msg, loc) end
+            ---@param a string
+            ---@param b string
+            local function strs(a, b) end
+            ---@param a string
+            ---@param b integer?
+            local function str_int(a, b) end
+            ---@param a string
+            ---@param b integer
+            ---@param c integer
+            local function str_ints(a, b, c) end
+            ---@param a integer
+            ---@param b integer
+            local function two_ints(a, b) end
+            ---@generic T
+            ---@param a T
+            ---@param b T[]
+            local function item_of(a, b) end
+            ---@overload fun(a: string, b: integer)
+            ---@param a string
+            ---@param b table
+            local function either(a, b) end
+
+            local M = {}
+            ---@param a string
+            ---@param b string
+            function M:method(a, b) end
+            ---@param a string
+            ---@param b string
+            function M.plain(a, b) end
+        "#;
+        for (call, found) in [
+            // expected `table?`, the third result
+            ("truthy(open())", vec!["integer?"]),
+            // one argument before the call: its second result fills the third param
+            ("truthy(1, open())", vec!["string?"]),
+            // parentheses and a later argument keep one value
+            ("truthy((open()))", vec![]),
+            ("truthy(open(), 'x')", vec![]),
+            ("strs(pair())", vec!["integer"]),
+            ("str_int(pair())", vec![]),
+            // a repeating tail may give no value there; the results before it are certain
+            ("str_ints(many())", vec![]),
+            ("str_ints(tail())", vec!["string"]),
+            // what the call does not give is the count check's
+            ("strs(one())", vec![]),
+            // `any` and an unknown callee are not checked
+            ("strs(loose())", vec![]),
+            ("strs(unknown())", vec![]),
+            // rows that differ join their slots
+            ("two_ints(rows())", vec!["(string|integer)"]),
+            // `T` is bound by the first result
+            ("item_of(pair())", vec!["integer"]),
+            // an overload that takes the results
+            ("either(pair())", vec![]),
+            // every receiver alignment
+            ("M:method(pair())", vec!["integer"]),
+            ("M.method(M, pair())", vec!["integer"]),
+            ("M.method(pair())", vec!["integer"]),
+            ("M.plain(pair())", vec!["integer"]),
+            // the arguments `pcall` forwards (its std definition makes it the builtin)
+            ("pcall(strs, pair())", vec!["integer"]),
+        ] {
+            let source = format!("{prelude}\n{call}");
+            let diagnostics = if call.starts_with("pcall") {
+                check_source_with_std(&source)
+            } else {
+                check_source(&source)
+            };
+            let messages: Vec<_> = diagnostics
+                .iter()
+                .filter(|diagnostic| diagnostic.code == DiagnosticCode::ParamTypeMismatch)
+                .map(|diagnostic| diagnostic.message.to_string())
+                .collect();
+            assert!(
+                messages.len() == found.len()
+                    && messages
+                        .iter()
+                        .zip(&found)
+                        .all(|(message, found)| message.contains(&format!("found `{found}`"))),
+                "{call}: expected {found:?}, got {messages:#?}"
+            );
+        }
     }
 }
