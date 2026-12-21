@@ -79,6 +79,13 @@ fn forwards_unknown_count(
     ) else {
         return false;
     };
+    if seen.contains(&value)
+        || facts
+            .signature_by_closure(value)
+            .is_none_or(|signature| signature.declares_returns())
+    {
+        return false;
+    }
     let Some(root) = model.syntax_tree().map(|tree| tree.get_red_root()) else {
         return false;
     };
@@ -96,13 +103,6 @@ fn forwards_unknown_count(
         })
     });
     if reassigned {
-        return false;
-    }
-    if seen.contains(&value)
-        || facts
-            .signature_by_closure(value)
-            .is_none_or(|signature| signature.declares_returns())
-    {
         return false;
     }
     let Some(closure) = value
