@@ -2488,11 +2488,17 @@ pub(crate) fn lower_doc_type_node(
             let mut returns = TypeShell::None;
             if let Some(list) = func_type.get_return_type_list() {
                 for ret in list.get_return_type_list() {
-                    if let (_, Some(ret_type)) = ret.get_name_and_type() {
-                        let shell = lower_doc_type_node(db, file, &local_generics, &ret_type);
-                        returns.merge(shell.clone());
-                        returns_multi.push(shell);
-                    }
+                    let shell = match ret.get_name_and_type() {
+                        (_, Some(ret_type)) => {
+                            lower_doc_type_node(db, file, &local_generics, &ret_type)
+                        }
+                        _ if ret.is_bare_vararg() => {
+                            TypeShell::Variadic(TypeShell::Named("any".into()).into())
+                        }
+                        _ => continue,
+                    };
+                    returns.merge(shell.clone());
+                    returns_multi.push(shell);
                 }
             }
             let async_state = if func_type.is_async() {

@@ -660,3 +660,29 @@ fn test_last_call_with_several_return_rows_counts_each_row() {
         );
     }
 }
+
+/// A bare `fun(): ...` declares any number of values, as `fun(): ...any` does (#123).
+#[test]
+fn test_bare_vararg_return_takes_any_count() {
+    for (doc, returned, extra, missing) in [
+        ("---@type fun(): ...", "1, 2", 0, 0),
+        ("---@type fun(): ...", "", 0, 0),
+        ("---@type fun(a: integer): ...", "1, 2, 3", 0, 0),
+        ("---@type fun(): ... any number of values", "1, 2", 0, 0),
+        ("---@type fun(): string, ...", "'', 1, 2", 0, 0),
+        // Controls: the values before the pack still count.
+        ("---@type fun(): string, ...", "", 0, 1),
+        ("---@type fun(): any", "1, 2", 1, 0),
+    ] {
+        let source = format!("{doc}\nlocal f = function() return {returned} end\nreturn f");
+        let diagnostics = check_source(&source);
+        assert_eq!(
+            (
+                count_by_code(&diagnostics, DiagnosticCode::RedundantReturnValue),
+                count_by_code(&diagnostics, DiagnosticCode::MissingReturnValue),
+            ),
+            (extra, missing),
+            "{doc}: {diagnostics:?}"
+        );
+    }
+}

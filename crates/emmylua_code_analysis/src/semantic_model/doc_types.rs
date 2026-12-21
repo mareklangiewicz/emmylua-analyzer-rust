@@ -711,6 +711,10 @@ impl<'db> SemanticModel<'db> {
                         for ret in list.get_return_type_list() {
                             if let (_, Some(ret_type)) = ret.get_name_and_type() {
                                 types.push(self.doc_type_lua_rich_scoped(&ret_type, scope, state));
+                            } else if ret.is_bare_vararg() {
+                                types.push(LuaType::Variadic(
+                                    VariadicType::Base(LuaType::Any).into(),
+                                ));
                             }
                         }
                         if types.is_empty() {

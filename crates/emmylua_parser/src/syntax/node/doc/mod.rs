@@ -613,6 +613,12 @@ impl LuaDocNamedReturnType {
             (None, None)
         }
     }
+
+    /// A bare `...` in `fun(): ...`: any number of values of no stated type, the same as `...any` (#123).
+    pub fn is_bare_vararg(&self) -> bool {
+        self.children::<LuaDocType>().next().is_none()
+            && self.token_by_kind(LuaTokenKind::TkDots).is_some()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
