@@ -817,6 +817,7 @@ fn test_a_params_member_is_not_decided_by_a_later_write() {
         "local function f(o)\n  if o.d then o.d = 1 end\nend\nreturn f",
         "local function f(o)\n  if not o.d then o.d = 1 end\nend\nreturn f",
         "local function f(self)\n  if self.a.d then self.a.d = function() end end\nend\nreturn f",
+        "local function f(p)\n  if p.n % 2 and p.x then p.x = 1 end\nend\nreturn f",
     ] {
         assert!(
             ws.has_no_diagnostic(DiagnosticCode::UnnecessaryIf, source),
@@ -827,6 +828,10 @@ fn test_a_params_member_is_not_decided_by_a_later_write() {
     // unknown at that place (telescope `async_oneshot_finder`: 0 is truthy).
     for source in [
         "local step = 1000\nreturn function(given, lines)\n  local num = #given\n  return function()\n    for _ in lines do\n      num = num + 1\n      if num % step then print(1) end\n    end\n  end\nend",
+        "local function f(p)\n  if p % 2 and p % 3 then print(1) end\nend\nreturn f",
+        "local function f(p)\n  if p % 2 or p.x then print(1) end\nend\nreturn f",
+        "local function f(p)\n  if (p % 2) and true then print(1) end\nend\nreturn f",
+        "local function f(p)\n  if p.n % 2 or true then print(1) end\nend\nreturn f",
         "local function f(o)\n  o.d = 1\n  if o.d then print(1) end\nend\nreturn f",
         "local t = { k = 1 }\nif t.k then print(1) end",
         "---@param q string?\nlocal function f(q)\n  if not q then return end\n  if q then print(q) end\nend\nreturn f",

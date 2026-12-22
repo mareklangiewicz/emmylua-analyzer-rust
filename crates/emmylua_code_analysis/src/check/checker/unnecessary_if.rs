@@ -2,6 +2,7 @@
 
 use emmylua_parser::{BinaryOperator, LuaAstNode, LuaExpr, LuaIfStat};
 
+use crate::semantic_db::facts::static_truthiness;
 use crate::semantic_model::SemanticModel;
 use crate::semantic_model::infer::vm::logical_left_nullable_extra;
 use crate::{DiagnosticCode, LuaType};
@@ -72,25 +73,35 @@ fn check_condition(
 }
 
 /// Arithmetic and `..` give a number or a string whatever their operands hold (`if n % step then`
-/// is always truthy), so operands unknown at that place prove nothing against it.
+/// is always truthy), so operands unknown at that place prove nothing against it. Nor do they
+/// against an `and` of two such values, or an `or` with one, a literal included.
 fn is_computed_value(condition: &LuaExpr) -> bool {
+    if static_truthiness(condition) == Some(true) {
+        return true;
+    }
     match condition {
         LuaExpr::ParenExpr(paren) => paren
             .get_expr()
             .is_some_and(|inner| is_computed_value(&inner)),
-        LuaExpr::BinaryExpr(binary) => binary.get_op_token().is_some_and(|op| {
-            matches!(
-                op.get_op(),
+        LuaExpr::BinaryExpr(binary) => {
+            let (Some(op), Some((left, right))) = (binary.get_op_token(), binary.get_exprs())
+            else {
+                return false;
+            };
+            match op.get_op() {
+                BinaryOperator::OpAnd => is_computed_value(&left) && is_computed_value(&right),
+                BinaryOperator::OpOr => is_computed_value(&left) || is_computed_value(&right),
                 BinaryOperator::OpAdd
-                    | BinaryOperator::OpSub
-                    | BinaryOperator::OpMul
-                    | BinaryOperator::OpDiv
-                    | BinaryOperator::OpIDiv
-                    | BinaryOperator::OpMod
-                    | BinaryOperator::OpPow
-                    | BinaryOperator::OpConcat
-            )
-        }),
+                | BinaryOperator::OpSub
+                | BinaryOperator::OpMul
+                | BinaryOperator::OpDiv
+                | BinaryOperator::OpIDiv
+                | BinaryOperator::OpMod
+                | BinaryOperator::OpPow
+                | BinaryOperator::OpConcat => true,
+                _ => false,
+            }
+        }
         _ => false,
     }
 }
