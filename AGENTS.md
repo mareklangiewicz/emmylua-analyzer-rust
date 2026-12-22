@@ -29,9 +29,11 @@ runners (Marek, 2026-12-04). Here an agent dispatches, waits, downloads and read
 `reduce`, `stack` and the gate's light steps. Every heavy step has a wrapper that runs it remotely and gives the
 same verdict as a local run:
 
-| Need | Command (runs on GitHub) |
+| Need | Command (runs on GitHub, but for the first two) |
 |---|---|
-| a test, red then green | `gndx emmylua test WT --ci --filter=… [--red-at=… / --red-revert=… / --red-patch=…]` |
+| does it compile, in a worktree that has built | `gndx emmylua check WT` (here: ~5 s after an edit, 25 s the first time) |
+| a filtered test, in a worktree that has built | `gndx emmylua test WT --filter=…` (here) |
+| a test, red then green | `gndx emmylua test WT --ci --filter=… [--red-uncommitted / --red-at=… / --red-revert=… / --red-patch=…]` |
 | build, whole tests, lint of a commit | `gndx emmylua ci WT [--steps=build,test,lint]` (a CI lint counts as `lint`) |
 | judge a fork change | `gndx emmylua judge` (chains `ci`, a CI corpus run and the diff) |
 | install a build | `gndx builds emmylua install --ci --with-gate` |
@@ -44,6 +46,8 @@ same verdict as a local run:
   beside it in a parallel job; timeouts of both run again alone in one more run. A fresh worktree costs nothing
   with `--ci`, so checking many PR branches is one `test --ci` per branch, started together. A topic worktree's
   leftover local build goes with `gndx builds emmylua clean --targets-of=NAME,… --apply`.
+- Once `check` has run in a worktree, `ci`, `judge` and `test --ci` run it first and start no round on code that does not
+  compile. `--red-uncommitted` proves a fix red then green before it is committed.
 - Local cargo is the exception: the edit-compile-test loop in a worktree that has already built. Every local
   cargo run passes `cargo_unit`, which refuses a cold build (~5 CPU-min and 2.3 GB; on 2026-12-05 twelve in a
   row spun the fan overnight) and names the remote command; `GNDX_EMMYLUA_COLD=1` overrides it, only when Marek
@@ -131,8 +135,9 @@ unexpired build artifact are reused, a failure runs again. When a CI download fa
   `git show --stat` before pushing.
 - In tests, `std-zh_CN/*.lua` loads as MAIN-workspace code, so std definitions count as user writes.
   When a test and `emmylua_check` disagree on one snippet, suspect this before the engine.
-- `check_source` loads no std, so a call to std there checks against nothing and passes. A test
-  whose source calls std uses `check_source_with_std`. Tests load `std/` and `std-zh_CN/` both: a
+- `check_source` and `VirtualWorkspace::new()` load no std: a std call there checks against nothing and passes, and
+  `error` ends no function. A test whose source calls std uses `check_source_with_std` or `new_with_init_std_lib`
+  (`test` and `ci` warn of a changed one that does not). Tests load `std/` and `std-zh_CN/` both: a
   std edit goes in both twins, and a narrowed red run reverts both
   (`--red-revert=C:…/std/F,…/std-zh_CN/F`; the lab warns when one is left out).
 - `lint` verdicts depend on the toolchain: keep `rustup update stable` level with upstream CI.
