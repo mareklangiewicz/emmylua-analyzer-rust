@@ -437,7 +437,7 @@ impl<'db> SemanticModel<'db> {
                 .unwrap_or(LuaType::Unknown),
             LuaDocType::Literal(literal) => match literal.get_literal() {
                 Some(LuaLiteralToken::String(str_token)) => {
-                    LuaType::StringConst(SmolStr::new(str_token.get_value()).into())
+                    LuaType::StringConst(SmolStr::new(str_token.get_doc_literal_value()).into())
                 }
                 Some(LuaLiteralToken::Number(number_token)) => {
                     match number_token.get_number_value() {

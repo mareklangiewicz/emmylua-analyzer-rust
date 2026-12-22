@@ -2366,9 +2366,9 @@ pub(crate) fn lower_doc_type_node(
             None => TypeShell::None,
         },
         LuaDocType::Literal(literal) => match literal.get_literal() {
-            Some(LuaLiteralToken::String(str)) => {
-                TypeShell::Literal(LiteralShell::String(SmolStr::new(str.get_value())))
-            }
+            Some(LuaLiteralToken::String(str)) => TypeShell::Literal(LiteralShell::String(
+                SmolStr::new(str.get_doc_literal_value()),
+            )),
             Some(LuaLiteralToken::Number(number)) => match number.get_number_value() {
                 emmylua_parser::NumberResult::Int(i) => {
                     TypeShell::Literal(LiteralShell::Integer(i))

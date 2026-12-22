@@ -100,6 +100,17 @@ impl LuaStringToken {
     pub fn get_value(&self) -> String {
         string_token_value(&self.token).unwrap_or_default()
     }
+
+    /// The string a literal type in a doc comment stands for. Old annotations quote it twice,
+    /// `'"left"'` or `"'left'"`, and mean `left`, as LuaLS reads them.
+    pub fn get_doc_literal_value(&self) -> String {
+        let value = self.get_value();
+        ['"', '\'']
+            .into_iter()
+            .find_map(|quote| value.strip_prefix(quote)?.strip_suffix(quote))
+            .map(str::to_string)
+            .unwrap_or(value)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

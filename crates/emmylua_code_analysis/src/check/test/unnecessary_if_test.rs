@@ -939,3 +939,56 @@ fn test_index_signature_read_may_find_no_entry() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n---\n"));
 }
+
+/// `'"left"'` and `"'left'"` are the old spelling of the literal `left` (nui, mason, flash, oil). The quotes were read as
+/// part of the string, so every use of the value was impossible.
+#[test]
+fn test_doubly_quoted_doc_literal_is_the_inner_string() {
+    use crate::{DiagnosticCode, VirtualWorkspace};
+    let mut ws = VirtualWorkspace::new();
+    let mut wrong = Vec::new();
+    for ty in [
+        "Listed",
+        "Outer",
+        "'\"left\"'|'\"right\"'",
+        "\"'left'\"|'right'",
+        "{ side: '\"left\"'|'\"right\"' }",
+    ] {
+        let read = if ty.starts_with('{') { "a.side" } else { "a" };
+        for (value, fits) in [("left", true), ("lefft", false)] {
+            let source = format!(
+                r#"
+                ---@alias Listed
+                ---| '"left"' # the left side
+                ---| '"right"' # the right side
+                ---@alias Outer "'left'"|"'right'"
+
+                ---@param a {ty}
+                local function f(a)
+                    if {read} == '{value}' then return 1 end
+                end
+                "#
+            );
+            if ws.has_no_diagnostic(DiagnosticCode::UnnecessaryIf, &source) != fits {
+                wrong.push(format!("if {read} == '{value}' for {ty}"));
+            }
+            let arg = if ty.starts_with('{') {
+                format!("{{ side = '{value}' }}")
+            } else {
+                format!("'{value}'")
+            };
+            let source = source + &format!("\nf({arg})");
+            if ws.has_no_diagnostic(DiagnosticCode::ParamTypeMismatch, &source) != fits {
+                wrong.push(format!("f({arg}) for {ty}"));
+            }
+        }
+    }
+    // A lone or an unmatched quote belongs to the string.
+    for (ty, value) in [(r#"'"'"#, r#"'"'"#), (r#"'"left'"#, r#"'"left'"#)] {
+        let source = format!("---@param a {ty}\nlocal function f(a) end\nf({value})");
+        if !ws.has_no_diagnostic(DiagnosticCode::ParamTypeMismatch, &source) {
+            wrong.push(source);
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
