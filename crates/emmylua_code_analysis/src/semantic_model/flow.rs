@@ -7032,7 +7032,9 @@ fn filter_type_by_primitive(
             {
                 // Single-target aliases (e.g. `---@alias MyFun fun(): string[]`) keep the named alias:
                 // expanding directly to DocFunction would lose the "this is an alias" information callers need (e.g. pcall error slots).
-                if !matches!(target, LuaType::Union(_) | LuaType::MultiLineUnion(_))
+                // Only where a match stays: `type(x) ~= 'function'` drops `MyFun` (#130).
+                if keep_matching
+                    && !matches!(target, LuaType::Union(_) | LuaType::MultiLineUnion(_))
                     && component_matches_primitive(model, &component, primitive)
                 {
                     kept.push(component.clone());

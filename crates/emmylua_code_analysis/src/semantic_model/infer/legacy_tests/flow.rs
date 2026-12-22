@@ -611,6 +611,64 @@ mod test {
         assert_eq!(ws.expr_ty("str"), LuaType::String);
     }
 
+    /// `type(x) ~= 'name'` drops an alias of that kind as it drops the type written inline (#130);
+    /// `==` keeps it under its name.
+    #[test]
+    fn test_type_guard_negative_branch_drops_an_alias() {
+        let mut ws = VirtualWorkspace::new();
+        ws.def(
+            r#"
+            ---@alias Fn fun(path: string): string?
+            ---@alias FnTwice Fn
+            ---@alias Tbl { a: integer }
+            ---@alias Mixed Fn|integer
+            ---@alias Loose any
+            ---@param inline string|fun(path: string): string?
+            ---@param fn string|Fn
+            ---@param twice string|FnTwice
+            ---@param tbl string|Tbl
+            ---@param mixed string|Mixed
+            ---@param other string|Tbl
+            ---@param loose Loose
+            local function f(inline, fn, twice, tbl, mixed, other, loose)
+                if type(inline) ~= 'function' then r_inline = inline end
+                if type(fn) ~= 'function' then r_fn = fn end
+                if type(fn) == 'function' then r_kept = fn end
+                if type(twice) ~= 'function' then r_twice = twice end
+                if type(tbl) ~= 'table' then r_tbl = tbl end
+                if type(mixed) ~= 'function' then r_mixed = mixed end
+                if type(other) ~= 'function' then r_other = other end
+                if type(loose) ~= 'function' then r_loose = loose end
+                r_or = type(fn) ~= 'function' and fn or 1
+            end
+        "#,
+        );
+        let got: Vec<String> = [
+            "r_inline", "r_fn", "r_kept", "r_twice", "r_tbl", "r_mixed", "r_other", "r_loose",
+            "r_or",
+        ]
+        .iter()
+        .map(|name| {
+            let ty = ws.expr_ty(name);
+            format!("{name}: {}", ws.humanize_type(ty))
+        })
+        .collect();
+        assert_eq!(
+            got,
+            [
+                "r_inline: string",
+                "r_fn: string",
+                "r_kept: Fn",
+                "r_twice: string",
+                "r_tbl: string",
+                "r_mixed: (string|integer)",
+                "r_other: ({ a: integer }|string)",
+                "r_loose: any",
+                "r_or: (string|1)",
+            ]
+        );
+    }
+
     /// A field without a member declaration (an object type's) is guarded by its access path:
     /// `type(o.bar) == 'function'` proves it non-nil there, as `o.bar ~= nil` does.
     #[test]
