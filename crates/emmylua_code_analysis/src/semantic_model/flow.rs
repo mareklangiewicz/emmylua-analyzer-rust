@@ -18,10 +18,12 @@ use crate::semantic_db;
 mod array;
 #[cfg(test)]
 mod callable_tests;
+mod entry;
 mod guards;
 mod metatable;
 mod receiver;
 
+pub(crate) use entry::may_lack_entry;
 pub(crate) use metatable::metatable_type_at;
 
 use std::collections::HashSet;
@@ -3528,7 +3530,8 @@ fn trace_decl_uncached(
                         _ => None,
                     };
                     break 'trace match purpose {
-                        DeclTracePurpose::OriginalSignatures(_) => Some(
+                        DeclTracePurpose::OriginalSignatures(_)
+                        | DeclTracePurpose::ReadContract(_) => Some(
                             decl_trace_base(model, decl, purpose, &initial_path)
                                 .unwrap_or(LuaType::Unknown),
                         ),

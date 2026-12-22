@@ -4,6 +4,7 @@ use emmylua_parser::{BinaryOperator, LuaAstNode, LuaExpr, LuaIfStat};
 
 use crate::semantic_db::facts::static_truthiness;
 use crate::semantic_model::SemanticModel;
+use crate::semantic_model::flow::may_lack_entry;
 use crate::semantic_model::infer::vm::logical_left_nullable_extra;
 use crate::{DiagnosticCode, LuaType};
 
@@ -57,7 +58,7 @@ fn check_condition(
     } else {
         with_nil(semantic_model.type_of_expr_at(syntax, condition.get_range().start()))
     };
-    if truthy && place_type.is_always_truthy() {
+    if truthy && place_type.is_always_truthy() && !may_lack_entry(semantic_model, condition) {
         context.add_diagnostic(
             DiagnosticCode::UnnecessaryIf,
             condition.get_range(),

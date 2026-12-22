@@ -859,3 +859,104 @@ fn test_negative_doc_integer_is_a_literal() {
         "---@param d -1\nlocal function f(d)\n  if d > 0 then print(1) end\nend",
     ));
 }
+
+/// A `table<K, V>` read has the type `V`, but nothing says the table has an entry for the key: the
+/// condition is no proof of itself, read directly or through a local.
+#[test]
+fn test_index_signature_read_may_find_no_entry() {
+    use crate::{DiagnosticCode, VirtualWorkspace};
+    let mut ws = VirtualWorkspace::new_with_init_std_lib();
+    let source = |body: &str| {
+        format!(
+            "---@class EntryBox\n---@field n integer\n---@field named EntryBox\n---@field [string] EntryBox\n\n\
+             ---@param t table<integer, EntryBox>\n---@param s table<string, EntryBox>\n\
+             ---@param o {{ [integer]: EntryBox }}\n---@param c EntryBox\n\
+             ---@param deep table<string, table<integer, EntryBox>>\n\
+             ---@param k integer\n---@param q integer\n---@param b boolean\n\
+             local function f(t, s, o, c, deep, k, q, b)\n{body}\nend\nreturn f"
+        )
+    };
+    let codes = [
+        DiagnosticCode::UnnecessaryIf,
+        DiagnosticCode::UnnecessaryAssert,
+    ];
+    let mut wrong = Vec::new();
+    for body in [
+        "if t[k] then print(1) end",
+        "assert(t[k])",
+        "if (t[k]) then print(1) end",
+        "if t[1] then print(1) end",
+        "if s.x then print(1) end",
+        "if o[k] then print(1) end",
+        "if c.other then print(1) end",
+        "if deep.x[k] then print(1) end",
+        "if t[k] and s.x then print(1) end",
+        "if t[k] or s.x then print(1) end",
+        "local v = t[k]\nif v then print(1) end",
+        "local v = t[k]\nassert(v)",
+        "local v = t[k]\nt[k] = nil\nif v then print(1) end",
+        "local v = t[k]\nlocal w = v\nif w then print(1) end",
+        "local v = t[k] or s.x\nif v then print(1) end",
+        "local v = c\nv = t[k]\nif v then print(1) end",
+        "local v = c\nfor i = 1, 3 do\n  v = t[i]\n  if v then print(1) end\nend",
+        "local v = t[k]\nlocal function g()\n  if v then print(1) end\nend\ng()",
+        // Coarse: an entry read among a local's writes counts for all its reads, so this true one goes too.
+        "local v = t[k]\nv = c\nif v then print(1) end",
+        // A guard on another key, before a write, or on one branch only proves nothing.
+        "if t[q] then\n  if t[k] then print(1) end\nend",
+        "if not t[k] then return end\nt[k] = nil\nif t[k] then print(1) end",
+        "local v = t[k]\nif not v then return end\nv = t[q]\nif v then print(1) end",
+        "local v = t[k]\nif b then\n  if not v then return end\nend\nif v then print(1) end",
+    ] {
+        for code in codes {
+            if !ws.has_no_diagnostic(code, &source(body)) {
+                wrong.push(format!("reported {code:?}:\n{body}"));
+            }
+        }
+    }
+    // Still redundant: a guard or a write on every path, a fallback, a cast, a declared type, a named field.
+    for (code, body) in [
+        (
+            codes[0],
+            "if not t[k] then return end\nif t[k] then print(1) end",
+        ),
+        (codes[0], "t[k] = c\nif t[k] then print(1) end"),
+        (
+            codes[0],
+            "if not t[k] then t[k] = c end\nif t[k] then print(1) end",
+        ),
+        (
+            codes[0],
+            "local v = t[k]\nif not v then return end\nif v then print(1) end",
+        ),
+        (
+            codes[1],
+            "local v = t[k]\nif v == nil then return end\nassert(v)",
+        ),
+        (codes[0], "local v = t[k] or c\nif v then print(1) end"),
+        (codes[0], "if t[k] or c then print(1) end"),
+        (
+            codes[0],
+            "local v = t[k] --[[@as EntryBox]]\nif v then print(1) end",
+        ),
+        (
+            codes[0],
+            "local v = t[k] ---@type EntryBox\nif v then print(1) end",
+        ),
+        (codes[0], "if c.named then print(1) end"),
+        (codes[1], "assert(c.named)"),
+        (
+            codes[0],
+            "for i = 1, #t do\n  if t[i] then print(1) end\nend",
+        ),
+        (
+            codes[0],
+            "for _, v in pairs(t) do\n  if v then print(1) end\nend",
+        ),
+    ] {
+        if ws.has_no_diagnostic(code, &source(body)) {
+            wrong.push(format!("missing {code:?}:\n{body}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n---\n"));
+}

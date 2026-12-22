@@ -80,6 +80,15 @@ as argument 0 when its type is known, as 0.25.1 did. A new site that pairs argum
 reads `CallAlignment`, with a test per cell: a hand-written argument → param map that reused the
 param → argument offsets was #76's bug, and in `vm.rs`, #77's.
 
+## `unnecessary-if` / `unnecessary-assert` ("always truthy") on an index read
+
+A `t[k]` on a `table<K, V>` (or `{ [K]: V }`, `---@field [K] V`) has the type `V`, with no nil, so uses of it are not
+`need-check-nil`. That type says nothing about the entry being there, so both checkers also ask
+`semantic_model/flow/entry.rs` `may_lack_entry` before they call a condition truthy. It adds the nil back and lets
+the existing walks remove it: `guarded_index_type` for a read, `ReadContract` for a local that holds one. Coarse on
+purpose: one such read among a local's writes counts for all its reads. `T[]` is not involved, it reads `T?`.
+Not covered: `t[k] or d` still has the type `V` alone, without `d`'s.
+
 ## `redundant-return-value` / `missing-return-value`
 
 1. `check/checker/check_return_count.rs`: for each closure, `return_expectation_of` turns the
