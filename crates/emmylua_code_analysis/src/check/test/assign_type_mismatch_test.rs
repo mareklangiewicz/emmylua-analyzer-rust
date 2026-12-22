@@ -4963,9 +4963,115 @@ return t
         }
     }
 
+    /// The same across files, where the index-time shell types a module field and an inferred return. An
+    /// alias of a class with its own operator keeps that operator.
+    #[test]
+    fn test_arithmetic_on_an_alias_across_files_and_with_operators() {
+        let mut ws = VirtualWorkspace::new();
+        ws.def_file(
+            "uint_lib.lua",
+            r#"
+            ---@alias LibUint integer
+            ---@alias LibNum number
+            local M = {}
+            ---@type LibUint
+            local a
+            ---@type LibNum
+            local n
+            M.int = a + 1
+            M.num = n + 1
+            ---@param b LibUint
+            function M.next(b) return b + 1 end
+            ---@param b LibNum
+            function M.next_num(b) return b + 1 end
+            return M
+            "#,
+        );
+        for (expr, clean) in [
+            ("lib.int", true),
+            ("lib.num", false),
+            ("lib.next(1)", true),
+            ("lib.next_num(1)", false),
+            ("v + 1", true),
+            ("rec + 1", false),
+        ] {
+            let source = format!(
+                r#"
+            local lib = require 'uint_lib'
+            ---@class OpVec
+            ---@operator add(integer): integer
+            ---@alias OpAlias OpVec
+            ---@alias Rec Rec|string
+            ---@param v OpAlias
+            ---@param rec Rec
+            local function f(v, rec)
+                ---@type integer
+                local x = {expr}
+                return x
+            end
+            return f
+            "#
+            );
+            assert_eq!(
+                ws.has_no_diagnostic(DiagnosticCode::AssignTypeMismatch, &source),
+                clean,
+                "{expr}"
+            );
+        }
+    }
+
     /// `integer? - 1` is `integer`: a nil operand raises, so a result is always an integer.
     /// The nil is `need-check-nil`'s to report. Read as `number`, it failed
     /// `string.sub(s, i, f.e - 1)` (neotest `xml/parser.lua`).
+    #[test]
+    fn test_arithmetic_on_an_alias_reads_its_target() {
+        for (expr, clean) in [
+            ("a + 1", true),
+            ("1 + a", true),
+            ("a + a + 1", true),
+            ("a * i", true),
+            ("a // 2", true),
+            ("a % a", true),
+            ("aa - 1", true),
+            ("o - 1", true),
+            ("lit + 1", true),
+            ("any + 1", true),
+            // The target decides: these are no integers.
+            ("n + 1", false),
+            ("a + n", false),
+            ("mixed + 1", false),
+            ("a / 2", false),
+        ] {
+            let source = format!(
+                r#"
+            ---@alias Uint integer
+            ---@alias Uint2 Uint
+            ---@alias Num number
+            ---@alias Any any
+            ---@alias Lit 1|2
+            ---@alias Mixed integer|number
+            ---@param a Uint
+            ---@param aa Uint2
+            ---@param o Uint?
+            ---@param n Num
+            ---@param any Any
+            ---@param lit Lit
+            ---@param mixed Mixed
+            ---@param i integer
+            local function f(a, aa, o, n, any, lit, mixed, i)
+                ---@type integer
+                local x = {expr}
+                return x
+            end
+            return f
+            "#
+            );
+            let diagnostics = check_source(&source);
+            let count = count_by_code(&diagnostics, DiagnosticCode::AssignTypeMismatch);
+            assert_eq!(count == 0, clean, "{expr}: {diagnostics:?}");
+        }
+    }
+
     #[test]
     fn test_arithmetic_on_optional_integer_is_integer() {
         for (value, mismatches, nil_checks) in [

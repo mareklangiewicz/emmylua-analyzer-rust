@@ -3778,6 +3778,35 @@ fn logical_left_part(left: &TypeShell, truthy: bool) -> TypeShell {
     shell
 }
 
+/// `shell` with each alias name replaced by the alias's target, so `---@alias uint integer` adds up
+/// as an integer. A name that is no alias, or a cycle of them, stays.
+fn alias_target_shell(db: &SemanticDatabase, file: FileId, shell: TypeShell) -> TypeShell {
+    if !shell.any(|member| matches!(member, TypeShell::Named(_))) {
+        return shell;
+    }
+    let mut result = TypeShell::None;
+    let mut visited: Vec<SemanticId> = Vec::new();
+    let mut pending = vec![(file, shell)];
+    while let Some((file, shell)) = pending.pop() {
+        for member in shell.members() {
+            let target = match member {
+                TypeShell::Named(name) => resolve_type_def(db, file, name.clone())
+                    .and_then(|def| Some((def.alias_type?, def)))
+                    .filter(|(_, def)| !visited.contains(&def.id)),
+                _ => None,
+            };
+            let Some((syntax, def)) = target else {
+                result.merge(member.clone());
+                continue;
+            };
+            let target = lower_doc_type(db, def.file_id, syntax, &def.generic_params);
+            visited.push(def.id);
+            pending.push((def.file_id, target));
+        }
+    }
+    result
+}
+
 /// Evaluate numeric categories and checked constants in one source-bounded walk.
 /// Keeping both on the same task stack avoids native recursion and repeated subtree scans.
 fn expr_type_arithmetic(
@@ -3847,10 +3876,8 @@ fn expr_type_arithmetic(
                     },
                     _ => None,
                 };
-                values.push((
-                    expr_type(db, facts, file, config, expr).first_result(),
-                    constant,
-                ));
+                let shell = expr_type(db, facts, file, config, expr).first_result();
+                values.push((alias_target_shell(db, file, shell), constant));
             }
             Task::Binary(op) => {
                 let (right, right_constant) = values.pop().expect("right operand evaluated");

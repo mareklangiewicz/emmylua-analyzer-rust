@@ -4758,9 +4758,13 @@ pub(crate) fn binary_type(
     // The old path treats RHS array tables in `x and { 'a' }` as tuples.
     let right = if matches!(op, OpAnd | OpOr) {
         table_literal_as_tuple(model, right).unwrap_or_else(|| right.clone())
+    } else if is_arithmetic(op) {
+        arithmetic_operand(model, right)
     } else {
         right.clone()
     };
+    let resolved_left = is_arithmetic(op).then(|| arithmetic_operand(model, left));
+    let left = resolved_left.as_ref().unwrap_or(left);
     match op {
         // Short-circuit evaluation: `a and b` = falsy(a) | b; `a or b` = truthy(a) | b.
         OpAnd => {
@@ -5213,6 +5217,23 @@ fn integer_const_value(ty: &LuaType) -> Option<i64> {
     match ty {
         LuaType::IntegerConst(i) | LuaType::DocIntegerConst(i) => Some(*i),
         _ => None,
+    }
+}
+
+fn is_arithmetic(op: BinaryOperator) -> bool {
+    use BinaryOperator::*;
+    matches!(op, OpAdd | OpSub | OpMul | OpDiv | OpIDiv | OpMod | OpPow)
+}
+
+/// An arithmetic operand with its aliases resolved, a union's members too: `---@alias uint integer`
+/// adds up as an integer. Operators are looked up before this, on the name.
+fn arithmetic_operand(model: &SemanticModel, ty: &LuaType) -> LuaType {
+    match ty {
+        LuaType::Ref(_) | LuaType::Def(_) | LuaType::Generic(_) | LuaType::Union(_) => {
+            semantic_model::type_eval::expand_alias_branches(model, ty)
+                .unwrap_or_else(|| ty.clone())
+        }
+        _ => ty.clone(),
     }
 }
 
