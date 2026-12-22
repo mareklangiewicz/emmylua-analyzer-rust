@@ -1,7 +1,9 @@
 use super::flow;
 use std::rc::Rc;
 
-use emmylua_parser::{LuaAstNode, LuaClosureExpr, LuaExpr, LuaTableExpr, LuaTableField};
+use emmylua_parser::{
+    LuaAstNode, LuaClosureExpr, LuaExpr, LuaSyntaxKind, LuaTableExpr, LuaTableField,
+};
 use hashbrown::{HashMap, HashSet};
 
 use crate::semantic_db::def::{DeclKind, MemberRef, SemanticId, TypeDef, TypeDefKind};
@@ -728,6 +730,55 @@ pub(crate) fn metatable_type(
         }
     }
     None
+}
+
+/// Whether a constructor in the file of the class table `ty` sets `name` on its instances:
+/// `setmetatable({ name = v }, C)`, or `obj.name = v` for the `obj` given to it. The metatable is `C`
+/// itself (`self` in `C:new()`) or one whose `__index` is `C`. An undeclared class has no other
+/// record of these fields, and its methods read them as `self.name`.
+///
+/// The instance is found by its declaration, not its type: inferring `obj` may run a method that
+/// reads the same field.
+pub(crate) fn instances_set_member(model: &SemanticModel, ty: &LuaType, name: &str) -> bool {
+    let LuaType::TableConst(class) = ty else {
+        return false;
+    };
+    if model.file_id() != class.file_id {
+        return instances_set_member(&model.model_for(class.file_id), ty, name);
+    }
+    let Some(facts) = model.file_facts() else {
+        return false;
+    };
+    let index_key = LuaMemberKey::Name(SmolStr::new("__index"));
+    facts
+        .setmetatable_calls()
+        .iter()
+        .any(|&(range, instance, metatable)| {
+            let mut owners = table_owners(model, &InFiled::new(class.file_id, range));
+            if instance.get_kind() == LuaSyntaxKind::NameExpr
+                && let Some(decl) = model.resolve_name(range.start())
+            {
+                let table = facts
+                    .decl_by_id(&decl)
+                    .and_then(|decl| decl.value_table_syntax);
+                if let Some(table) = table {
+                    let table = InFiled::new(class.file_id, table.get_range());
+                    owners.extend(table_owners(model, &table));
+                }
+                owners.push(decl);
+            }
+            if !owners
+                .iter()
+                .any(|owner| model.members_of_owner(owner).iter().any(|m| m.name == name))
+            {
+                return false;
+            }
+            let metatable = model.type_of_expr(metatable);
+            metatable == *ty
+                || model
+                    .member_info(&metatable, &index_key)
+                    .is_some_and(|index| index.typ == *ty)
+        })
 }
 
 /// If a table literal is the runtime class table for a `---@class Foo` annotation, returns that class's Ref/Def;

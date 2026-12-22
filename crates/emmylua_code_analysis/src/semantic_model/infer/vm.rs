@@ -32,7 +32,8 @@ use crate::semantic_model::flow::{
 };
 use crate::semantic_model::member::{
     MemberInfo, attached_global_table_member, index_signature_for_key, index_signature_type,
-    metatable_type, table_const_class_type, table_metatable_index_info, table_owners,
+    instances_set_member, metatable_type, table_const_class_type, table_metatable_index_info,
+    table_owners,
 };
 use crate::semantic_model::type_eval::{
     eval_conditionals, expand_alias_generic, expand_alias_head, instantiate_for_receiver,
@@ -1478,8 +1479,12 @@ impl<'a> InferVm<'a> {
             return Value::plain(ty);
         }
         // A key missing from a known member set reads `nil` (Lua member-index semantics), so
-        // `t.missing` / `other.extra` do not degrade to "cannot infer"; otherwise `unknown`.
-        if Self::missing_member_is_known(self.model, &owner.ty, &mut Vec::new()) {
+        // `t.missing` / `other.extra` do not degrade to "cannot infer"; otherwise `unknown`. A field
+        // that a constructor sets is on the instances, which `self` may be one of.
+        if Self::missing_member_is_known(self.model, &owner.ty, &mut Vec::new())
+            && !matches!(key, LuaMemberKey::Name(name)
+                if instances_set_member(self.model, &owner.ty, name))
+        {
             return Value::plain(LuaType::Nil);
         }
         Value::plain(LuaType::Unknown)

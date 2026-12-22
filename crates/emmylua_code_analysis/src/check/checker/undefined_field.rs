@@ -18,7 +18,7 @@ use crate::semantic_db::def::{
     Decl, DeclKind, ModuleExport, SemanticId, TypeDef, TypeDefKind, TypeVisibility,
 };
 use crate::semantic_model::SemanticModel;
-use crate::semantic_model::member::attached_global_table_member;
+use crate::semantic_model::member::{attached_global_table_member, instances_set_member};
 use crate::semantic_model::type_check::is_compatible;
 use crate::{FileId, InFiled, LuaMemberKey, LuaType, LuaTypeDeclId};
 
@@ -225,7 +225,8 @@ fn is_valid_member(
             let Some((decl, def)) = table_binding(semantic_model, table.file_id, table.value)
             else {
                 // Unbound table: a local export table is still checked against the export surface (old check_export semantics).
-                return !is_export_surface_missing(semantic_model, table, index_key);
+                return !is_export_surface_missing(semantic_model, table, index_key)
+                    || is_instance_field_of_self(semantic_model, prefix_ty, prefix, index_key);
             };
             // Members of std built-in tables (table/string/...) are not checked for undefined fields.
             if matches!(
@@ -669,6 +670,30 @@ fn is_export_surface_missing(
     }
     // Dynamic keys are not checked against the export surface.
     false
+}
+
+/// `self.name` in a method of an undeclared class whose constructor sets `name`. The class table is
+/// what `self` is typed as, but the field is on the instance. `C.name` is still a missing member.
+fn is_instance_field_of_self(
+    semantic_model: &SemanticModel<'_>,
+    class: &LuaType,
+    prefix: &LuaExpr,
+    index_key: &LuaIndexKey,
+) -> bool {
+    let LuaExpr::NameExpr(name) = prefix else {
+        return false;
+    };
+    let is_self = semantic_model
+        .resolve_name(name.get_position())
+        .is_some_and(|decl| {
+            semantic_model
+                .file_facts()
+                .and_then(|facts| facts.decl_by_id(&decl))
+                .is_some_and(|decl| decl.is_implicit_self)
+        });
+    is_self
+        && matches!(static_member_key(semantic_model, index_key), Some(LuaMemberKey::Name(name))
+            if instances_set_member(semantic_model, class, &name))
 }
 
 fn static_member_key(

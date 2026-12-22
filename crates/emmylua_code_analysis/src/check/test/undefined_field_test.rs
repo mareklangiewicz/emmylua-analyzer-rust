@@ -2011,3 +2011,80 @@ mod table_field_param_docs {
         );
     }
 }
+
+/// `self.count` in a method of an undeclared class, where only the constructor sets `count`. `self` is typed as the
+/// class table, which has no such member, so the read was undefined (in a table the module returns) or nil.
+#[test]
+fn test_self_reads_a_field_the_constructor_sets() {
+    use crate::{DiagnosticCode, VirtualWorkspace};
+    let mut ws = VirtualWorkspace::new_with_init_std_lib();
+    let mut wrong = Vec::new();
+    let reported = |ws: &mut VirtualWorkspace, source: &str| {
+        [
+            DiagnosticCode::UndefinedField,
+            DiagnosticCode::NeedCheckNil,
+            DiagnosticCode::ParamTypeMismatch,
+            DiagnosticCode::UnnecessaryIf,
+        ]
+        .into_iter()
+        .any(|code| !ws.has_no_diagnostic(code, source))
+    };
+    let constructors = [
+        "function A:new(cb)\n  return setmetatable({ count = 1, cb = cb, info = { x = 1 }, id = nil }, self)\nend",
+        "function A.new(cb)\n  return setmetatable({ count = 1, cb = cb, info = { x = 1 }, id = nil }, A)\nend",
+        "function A.new(cb)\n  return setmetatable({ count = 1, cb = cb, info = { x = 1 }, id = nil }, { __index = A })\nend",
+        "function A.new(cb)\n  local self = setmetatable({}, A)\n  self.count = 1\n  self.cb = cb\n\
+         \x20 self.info = { x = 1 }\n  self.id = nil\n  return self\nend",
+        "function A:new(cb)\n  local obj = {}\n  obj.count = 1\n  obj.cb = cb\n  obj.info = { x = 1 }\n\
+         \x20 obj.id = nil\n  setmetatable(obj, self)\n  return obj\nend",
+        "function A:new(opts)\n  opts.count = 1\n  opts.cb = print\n  opts.info = { x = 1 }\n  opts.id = nil\n\
+         \x20 return setmetatable(opts, self)\nend",
+        // The object comes from a method that reads one of the fields.
+        "function A:make()\n  local n = self.count\n  return { n = n }\nend\nfunction A:new(cb)\n\
+         \x20 local obj = self:make()\n  obj.count = 1\n  obj.cb = cb\n  obj.info = { x = 1 }\n  obj.id = nil\n\
+         \x20 return setmetatable(obj, self)\nend",
+    ];
+    for constructor in constructors {
+        for module in ["A", "{ A }"] {
+            let source = |body: &str| {
+                format!(
+                    "local A = {{}}\nA.__index = A\n{constructor}\nfunction A:read()\n  {body}\nend\nreturn {module}"
+                )
+            };
+            for body in [
+                "return self.count + 1",
+                "return self.cb(1)",
+                "return self.info.x",
+                "for _, v in pairs(self.info) do print(v) end",
+                "if self.id then print(1) end",
+                "return function() return self.info.x end",
+            ] {
+                if reported(&mut ws, &source(body)) {
+                    wrong.push(format!("reported:\n{}", source(body)));
+                }
+            }
+            // A name no constructor sets is still missing, read as a value or into.
+            for body in ["return self.tpyo.x", "return self.tpyo(1)"] {
+                if !reported(&mut ws, &source(body)) {
+                    wrong.push(format!("missing:\n{}", source(body)));
+                }
+            }
+        }
+        // The module's own surface is as strict as before: an instance's field is not on the class.
+        for body in ["return self.tpyo", "return A.tpyo", "return A.count"] {
+            let source = format!(
+                "local A = {{}}\nA.__index = A\n{constructor}\nfunction A:read()\n  {body}\nend\nreturn A"
+            );
+            if ws.has_no_diagnostic(DiagnosticCode::UndefinedField, &source) {
+                wrong.push(format!("missing:\n{source}"));
+            }
+        }
+    }
+    // The fields of another table's instances say nothing about this one's.
+    let source = "local B = {}\nB.__index = B\nfunction B.new() return setmetatable({ count = 1 }, B) end\n\
+                  local A = {}\nA.__index = A\nfunction A:read() return self.count, B end\nreturn A";
+    if ws.has_no_diagnostic(DiagnosticCode::UndefinedField, source) {
+        wrong.push(format!("missing:\n{source}"));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n---\n"));
+}

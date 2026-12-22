@@ -89,6 +89,14 @@ the existing walks remove it: `guarded_index_type` for a read, `ReadContract` fo
 purpose: one such read among a local's writes counts for all its reads. `T[]` is not involved, it reads `T?`.
 Not covered: `t[k] or d` still has the type `V` alone, without `d`'s.
 
+## `undefined-field` / `need-check-nil` on `self.x` of an undeclared class
+
+`self` in `function C:m()` has the type of the table `C`, and a field only the constructor sets is not a member of it.
+`semantic_model/member.rs` `instances_set_member` asks the file's `setmetatable(obj, C)` calls instead (`self` or
+`{ __index = C }` as the metatable count too). The VM then reads the field as `unknown`, not `nil`, for `C.x` as well.
+`undefined-field` accepts it on `self` alone, so in a table the module returns `C.x` and a misspelt `self.x` are still
+reported. A `---@class` is not involved: its declared fields decide.
+
 ## `redundant-return-value` / `missing-return-value`
 
 1. `check/checker/check_return_count.rs`: for each closure, `return_expectation_of` turns the
