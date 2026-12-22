@@ -4537,7 +4537,7 @@ fn primitive_lua_type(p: PrimitiveType) -> LuaType {
 
 /// Whether the literal `table` is the default of an `or` (`o.s or {}`). The value may be the left
 /// side, whose unknown type the union with the literal does not keep, so a key the literal lacks
-/// is not known to be missing (#133).
+/// is not known to be missing (#133). Nor in a table nested in the default (`o or { s = {} }`).
 fn is_or_default(model: &SemanticModel, table: &InFiled<rowan::TextRange>) -> bool {
     model
         .syntax_tree_of(table.file_id)
@@ -4547,14 +4547,27 @@ fn is_or_default(model: &SemanticModel, table: &InFiled<rowan::TextRange>) -> bo
                 .into_node()
         })
         .and_then(LuaTableExpr::cast)
-        .and_then(|literal| literal.get_parent::<emmylua_parser::LuaBinaryExpr>())
-        .is_some_and(|binary| {
-            binary
-                .get_op_token()
-                .is_some_and(|op| op.get_op() == BinaryOperator::OpOr)
-                && binary
-                    .get_exprs()
-                    .is_some_and(|(_, right)| right.get_range() == table.value)
+        .is_some_and(|literal| {
+            let mut value = literal.syntax().clone();
+            while let Some(parent) = value.parent() {
+                if let Some(binary) = emmylua_parser::LuaBinaryExpr::cast(parent.clone()) {
+                    return binary
+                        .get_op_token()
+                        .is_some_and(|op| op.get_op() == BinaryOperator::OpOr)
+                        && binary
+                            .get_exprs()
+                            .is_some_and(|(_, right)| right.syntax() == &value);
+                }
+                let kind = parent.kind().into();
+                if !(emmylua_parser::LuaParenExpr::can_cast(kind)
+                    || LuaTableField::can_cast(kind)
+                    || LuaTableExpr::can_cast(kind))
+                {
+                    return false;
+                }
+                value = parent;
+            }
+            false
         })
 }
 

@@ -5758,6 +5758,8 @@ _ = a[2]
             "local function f(o)\n  local s = o.s or {}\n  s.c = 1\n  print(s.x.y)\nend\nreturn f",
             "local function f(o)\n  o.s = o.s or {}\n  o.s.c = 1\n  print(o.s.x.y)\nend\nreturn f",
             "local function f(o)\n  o.s = o.s or { k = 1 }\n  print(o.s.x.y)\nend\nreturn f",
+            "local function f(o)\n  local s = (o.s) or ({ k = 1 })\n  print(s.x.y)\nend\nreturn f",
+            "local function f(o)\n  local s = o or { sub = { k = 1 } }\n  print(s.sub.x.y)\nend\nreturn f",
         ] {
             assert!(
                 ws.has_no_diagnostic(DiagnosticCode::NeedCheckNil, source),
@@ -5768,6 +5770,10 @@ _ = a[2]
         assert!(!ws.has_no_diagnostic(
             DiagnosticCode::NeedCheckNil,
             "local function f()\n  local s = {}\n  s.c = 1\n  print(s.x.y)\nend\nreturn f",
+        ));
+        assert!(!ws.has_no_diagnostic(
+            DiagnosticCode::NeedCheckNil,
+            "local function f()\n  local s = { sub = { k = 1 } }\n  print(s.sub.x.y)\nend\nreturn f",
         ));
     }
 
