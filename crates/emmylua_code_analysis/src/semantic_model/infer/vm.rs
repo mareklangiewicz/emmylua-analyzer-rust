@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 use emmylua_parser::{
     BinaryOperator, LuaAstNode, LuaCallExpr, LuaClosureExpr, LuaDocFuncType, LuaDocType, LuaExpr,
-    LuaIndexKey, LuaReturnStat, LuaSyntaxId, LuaSyntaxKind,
+    LuaIndexKey, LuaReturnStat, LuaSyntaxId, LuaSyntaxKind, LuaTableExpr, LuaTableField,
 };
 
 use hashbrown::HashMap;
@@ -1872,19 +1872,21 @@ impl<'a> InferVm<'a> {
                 }
             }
         }
-        // Table-literal args (`fnA({ hook = function(obj) ... end })`): fill params from the
-        // expected object field signatures.
-        for (index, arg) in args.iter().enumerate() {
-            if !matches!(arg.ty, LuaType::TableConst(_)) {
-                continue;
-            }
-            let Some(param_ty) = param_met(index) else {
-                continue;
-            };
-            let param_ty = bind_signature_generics(&param_ty, callee_fun.get_generic_params());
-            let param_ty = unify::substitute(&param_ty, &bindings);
-            if !matches!(param_ty, LuaType::Unknown | LuaType::Any) {
-                self.bind_table_literal_closure_params(&arg.ty, &param_ty, &bindings);
+        // Table-literal args (`fnA({ hook = function(obj) ... end })`): a param query's closure
+        // takes its params from what the param type expects at its place in the literal.
+        if let Some(target) = self.params_for {
+            for (index, arg) in args.iter().enumerate() {
+                let LuaType::TableConst(literal) = &arg.ty else {
+                    continue;
+                };
+                let Some(param_ty) = param_met(index) else {
+                    continue;
+                };
+                let param_ty = bind_signature_generics(&param_ty, callee_fun.get_generic_params());
+                let param_ty = unify::substitute(&param_ty, &bindings);
+                if !matches!(param_ty, LuaType::Unknown | LuaType::Any) {
+                    self.bind_table_literal_closure_params(target, literal, &param_ty, &bindings);
+                }
             }
         }
         // A param query has its answer: what follows reads closure bodies, which read the
@@ -2174,57 +2176,62 @@ impl<'a> InferVm<'a> {
         }
     }
 
-    /// Field closures in table-literal args: fill the closure param environment using field
-    /// signatures from the expected object type. Supports callback inference inside
-    /// structural params like `fnA({ hook = function(obj) ... end })`.
+    /// Fill the params of `closure`, a value of the table-literal argument `literal` or of a literal
+    /// inside it, from the function type `expected_ty` has there: `fnA({ hook = function(obj) end })`.
+    /// Only that closure is looked up. A literal written elsewhere has none of this call's closures,
+    /// and an index-signature lookup for it can leave the query around the call incomplete.
     fn bind_table_literal_closure_params(
         &mut self,
-        table_ty: &LuaType,
+        closure: LuaSyntaxId,
+        literal: &InFiled<rowan::TextRange>,
         expected_ty: &LuaType,
         bindings: &unify::TplBindings,
     ) {
-        let LuaType::TableConst(table) = table_ty else {
+        if literal.file_id != self.model.file_id() {
+            return;
+        }
+        let Some(field) = self
+            .model
+            .syntax_tree()
+            .and_then(|tree| closure.to_node_from_root(&tree.get_red_root()))
+            .and_then(LuaClosureExpr::cast)
+            .and_then(|closure| closure.get_parent::<LuaTableField>())
+        else {
             return;
         };
-        let owner = SemanticId::member(table.file_id, table.value);
-        let Some(tree) = self.model.syntax_tree_of(table.file_id) else {
+        let Some((owner_ty, field_ty)) =
+            self.expected_in_literal(&field, literal.value, expected_ty)
+        else {
             return;
         };
-        let root = tree.get_red_root();
-        for member_ref in self.model.members_of_owner(&owner).iter() {
-            let Some(facts) = self.model.file_facts_of(member_ref.file_id) else {
-                continue;
-            };
-            let Some(member) = facts.member_by_id(&member_ref.id) else {
-                continue;
-            };
-            let Some(value_syntax) = member.value_syntax else {
-                continue;
-            };
-            let Some(node) = value_syntax.to_node_from_root(&root) else {
-                continue;
-            };
-            let Some(closure) = LuaClosureExpr::cast(node) else {
-                continue;
-            };
-            let Some(field_ty) = self.model.member_type(expected_ty, &member.key) else {
-                continue;
-            };
-            let field_ty = expand_alias_generic(self.model, &field_ty);
-            let Some(fun) = callback_fun_from_param(self.model, &field_ty) else {
-                continue;
-            };
-            let closure_syntax = closure.get_syntax_id();
-            for (param_idx, (_, param_ty)) in fun.get_params().iter().enumerate() {
-                if let Some(param_ty) = param_ty {
-                    let mut ty = unify::substitute(param_ty, bindings);
-                    if !matches!(expected_ty, LuaType::Unknown | LuaType::Any) {
-                        ty = replace_self_type(&ty, expected_ty);
-                    }
-                    self.closure_params.insert((closure_syntax, param_idx), ty);
-                }
+        let Some(fun) = callback_fun_from_param(self.model, &field_ty) else {
+            return;
+        };
+        for (param_idx, (_, param_ty)) in fun.get_params().iter().enumerate() {
+            if let Some(param_ty) = param_ty {
+                let ty = replace_self_type(&unify::substitute(param_ty, bindings), &owner_ty);
+                self.closure_params.insert((closure, param_idx), ty);
             }
         }
+    }
+
+    /// What the literal at `literal`, expected to be an `expected_ty`, should hold at `field`, a
+    /// field of it or of a literal inside it: the type of the literal `field` is in, and its own.
+    fn expected_in_literal(
+        &self,
+        field: &LuaTableField,
+        literal: rowan::TextRange,
+        expected_ty: &LuaType,
+    ) -> Option<(LuaType, LuaType)> {
+        let table = field.get_parent::<LuaTableExpr>()?;
+        let owner_ty = if table.get_range() == literal {
+            expected_ty.clone()
+        } else {
+            let outer = table.get_parent::<LuaTableField>()?;
+            self.expected_in_literal(&outer, literal, expected_ty)?.1
+        };
+        let field_ty = self.model.expected_field_type(&owner_ty, &table, field)?;
+        Some((owner_ty, field_ty))
     }
 
     /// A closure's returned table literal, against a callback return with a `U[]` in it, as the

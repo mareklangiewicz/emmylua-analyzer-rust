@@ -630,4 +630,66 @@ mod test {
             .collect();
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
+
+    /// The same for a literal written as a call's argument (#126).
+    #[test]
+    fn test_closure_param_from_index_signature_of_a_literal_argument() {
+        let cases = [
+            ("table<string, F>", "{ x = function(q) Got = q end }", "P"),
+            ("table<string, F>?", "{ x = function(q) Got = q end }", "P"),
+            ("{ [string]: F }", "{ x = function(q) Got = q end }", "P"),
+            ("Sig", "{ x = function(q) Got = q end }", "P"),
+            ("F[]", "{ function(q) Got = q end }", "P"),
+            // A literal inside the argument, under a named member and under an index signature.
+            ("Map", "{ m = { x = function(q) Got = q end } }", "P"),
+            (
+                "table<string, Named>",
+                "{ x = { cb = function(q) Got = q end } }",
+                "P",
+            ),
+            // The second closure is the one asked for.
+            (
+                "table<string, F>",
+                "{ w = function(p) end, x = function(q) Got = q end }",
+                "P",
+            ),
+            // Controls: the named member wins, and a key outside the signature's domain has no type.
+            ("Both", "{ x = function(q) Got = q end }", "integer"),
+            (
+                "table<integer, F>",
+                "{ x = function(q) Got = q end }",
+                "unknown",
+            ),
+        ];
+        let wrong: Vec<_> = cases
+            .iter()
+            .filter_map(|(param, literal, expected)| {
+                let mut ws = VirtualWorkspace::new();
+                ws.def(&format!(
+                    r#"
+                    ---@class P
+                    ---@field preview integer
+                    ---@alias F fun(q: P)
+                    ---@class Sig
+                    ---@field [string] F
+                    ---@class Both
+                    ---@field x fun(q: integer)
+                    ---@field [string] F
+                    ---@class Named
+                    ---@field cb? F
+                    ---@class Map
+                    ---@field m table<string, F>
+
+                    ---@param t {param}
+                    local function take(t) end
+                    take({literal})
+                    "#
+                ));
+                let got = ws.expr_ty("Got");
+                let got = ws.humanize_type(got);
+                (got != *expected).then(|| format!("{param}: {got}, not {expected}"))
+            })
+            .collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
 }
