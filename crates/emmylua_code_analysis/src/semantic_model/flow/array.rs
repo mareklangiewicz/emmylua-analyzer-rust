@@ -9,8 +9,8 @@ use crate::semantic_db::def::{DeclKind, SemanticId};
 use crate::semantic_db::flow::LuaClosureId;
 
 use super::guards::{
-    AssignStep, guarded_on_all_paths, length_bounds, literal_comparison, normalize_condition,
-    unparenthesized,
+    AssignStep, GuardStep, guarded_on_all_paths, length_bounds, literal_comparison,
+    normalize_condition, unparenthesized,
 };
 use super::{SemanticModel, literal_type};
 
@@ -41,7 +41,10 @@ pub(super) fn last_element_type(
         model,
         index,
         offset,
-        |cond, truthy| (nonempty_condition(model, &decl, cond, truthy) == Some(true)).then_some(()),
+        |cond, truthy| {
+            (nonempty_condition(model, &decl, cond, truthy) == Some(true))
+                .then_some(GuardStep::Settles(()))
+        },
         // The whole-function stability check already excludes writes.
         |_, _| Some(AssignStep::<()>::Continue),
     )?;

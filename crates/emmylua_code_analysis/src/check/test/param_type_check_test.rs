@@ -6232,4 +6232,56 @@ mod test {
             );
         }
     }
+
+    /// A guard narrows a field that only an inline object type declares, as it does a class's field (#136).
+    #[test]
+    fn test_guards_narrow_a_field_of_an_inline_object_type() {
+        for (body, hits) in [
+            ("if type(o.cb) ~= 'function' then str(o.cb) end", 0),
+            ("if type(o.cb) == 'function' then return end\nstr(o.cb)", 0),
+            ("if type(o.cb) == 'function' then str(o.cb) end", 1),
+            // An earlier guard still holds behind the type test, which alone leaves the nil.
+            (
+                "if not o.opt then return end\nif type(o.opt) ~= 'function' then str(o.opt) end",
+                0,
+            ),
+            ("if type(o.opt) ~= 'function' then str(o.opt) end", 1),
+            // Every path has to pass the test, and a write after it ends it.
+            (
+                "if c then if type(o.cb) == 'function' then return end end\nstr(o.cb)",
+                1,
+            ),
+            (
+                "if type(o.cb) ~= 'function' then o.cb = other; str(o.cb) end",
+                1,
+            ),
+            // A path that ends in a call that never returns does not reach the read.
+            ("if not o.s then M.die() end\nstr(o.s)", 0),
+            ("if not o.s then M.log() end\nstr(o.s)", 1),
+        ] {
+            let source = format!(
+                r#"
+                local M = {{}}
+                ---@return never
+                function M.die() error('') end
+                function M.log() end
+                ---@param _s string
+                local function str(_s) end
+                ---@param o {{ cb: (fun(): string)|string, opt: (fun(): string)|string|nil, s: string? }}
+                ---@param c boolean
+                ---@param other (fun(): string)|string
+                function M.run(o, c, other)
+                    {body}
+                end
+                return M
+                "#
+            );
+            let diagnostics = check_source_with_std(&source);
+            assert_eq!(
+                check::test::count_by_code(&diagnostics, DiagnosticCode::ParamTypeMismatch),
+                hits,
+                "{body}: {diagnostics:#?}"
+            );
+        }
+    }
 }

@@ -22,6 +22,10 @@ An `IndexExpr` read is not one query. The read layer (IndexExpr arm, flow.rs) pi
 
 Every exit passes through `guarded_index_type` (the `guarded` closure, fork 8f94b3fe; on main only
 the tail does).
+Its walk (`guarded_on_all_paths`) is the only one a member with no id gets (a field of an inline `{ x: T }`).
+Each path back ends at the first guard that settles it (not nil, or `type(t.x) == 'name'`). `type(t.x) ~= 'name'`
+only refines the path, since a nil it leaves may be gone by an earlier guard, and it proves no presence for
+`LocalTableFlow` (#136).
 
 Assumptions:
 - **A1.** One access has one identity. It doesn't: a class field, one runtime member *per write

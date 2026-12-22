@@ -56,8 +56,8 @@ use crate::semantic_model::infer::vm::{
 };
 use crate::signature::LuaSignatureId;
 use guards::{
-    AssignStep, guarded_on_all_paths, length_bounds, literal_comparison, normalize_condition,
-    unparenthesized,
+    AssignStep, GuardStep, guarded_on_all_paths, length_bounds, literal_comparison,
+    normalize_condition, unparenthesized,
 };
 pub(super) use receiver::LocalTableFlow;
 use receiver::{member_type_after_receiver_assignment, receiver_assignment_keeps_value};
@@ -1798,23 +1798,39 @@ fn guarded_index_type(
             Some(AssignStep::Established(value_ty))
         },
     )?;
-    // Narrowings apply only once every path is proven.
+    // Narrowings apply only once every path is proven, each path's from the earliest guard on.
+    let narrow = |ty: LuaType, guards: Vec<Narrowing>| {
+        guards.iter().rev().fold(ty, |ty, narrowing| {
+            if ty.is_never() {
+                ty
+            } else {
+                apply_narrowing(model, ty, narrowing)
+            }
+        })
+    };
     proofs
         .guards
-        .iter()
-        .map(|narrowing| apply_narrowing(model, ty.clone(), narrowing))
-        .chain(proofs.assigned)
+        .into_iter()
+        .map(|guards| narrow(ty.clone(), guards))
+        .chain(
+            proofs
+                .assigned
+                .into_iter()
+                .map(|(value_ty, guards)| narrow(value_ty, guards)),
+        )
         .reduce(merge_types)
 }
 
-/// Match truthiness and direct nil comparisons without treating a non-nil boolean as a guard.
+/// Match truthiness, direct nil comparisons and `type()` tests, without treating a non-nil boolean
+/// as a guard. Only a guard that proves the value is not nil settles a path; `type(t.x) ~= 'function'`
+/// leaves a nil that an earlier guard may have removed, so it refines (#136).
 fn narrow_index_condition(
     model: &SemanticModel,
     target: &IndexTarget,
     access: Option<&LuaExpr>,
     cond: LuaExpr,
     branch_is_true: bool,
-) -> Option<Narrowing> {
+) -> Option<GuardStep<Narrowing>> {
     let (cond, branch_is_true) = normalize_condition(cond, branch_is_true)?;
     if let LuaExpr::BinaryExpr(binary) = &cond {
         let (left, right) = binary.get_exprs()?;
@@ -1828,10 +1844,10 @@ fn narrow_index_condition(
             && branch_is_true == (op == BinaryOperator::OpNe)
             && reads_index_target(model, target, access, &value)
         {
-            return Some(Narrowing::NotNil);
+            return Some(GuardStep::Settles(Narrowing::NotNil));
         }
-        // `type(t.x) == 'function'` keeps the functions (any name but `'nil'`); `type(t.x) ~= 'nil'`
-        // removes nil.
+        // `type(t.x) == 'function'` keeps the functions, `type(t.x) ~= 'function'` the rest (any name
+        // but `'nil'`); `type(t.x) ~= 'nil'` removes nil.
         if let LuaExpr::CallExpr(call) = &value
             && model
                 .resolves_to_builtin(call.get_prefix_expr()?, "type")
@@ -1839,21 +1855,25 @@ fn narrow_index_condition(
             && let Some(arg) = call.get_args_list()?.get_args().next()
             && let LuaType::StringConst(name) | LuaType::DocStringConst(name) = &literal
             && matches!(op, BinaryOperator::OpEq | BinaryOperator::OpNe)
-            && branch_is_true == ((op == BinaryOperator::OpEq) != (name.as_str() == "nil"))
             && reads_index_target(model, target, access, &arg)
         {
-            return Some(match primitive_type_from_name(name) {
-                Some(primitive) if name.as_str() != "nil" => Narrowing::FilterPrimitive {
+            let keep_matching = branch_is_true == (op == BinaryOperator::OpEq);
+            let filter =
+                primitive_type_from_name(name).map(|primitive| Narrowing::FilterPrimitive {
                     primitive,
-                    keep_matching: true,
-                },
-                _ => Narrowing::NotNil,
-            });
+                    keep_matching,
+                });
+            return match (name.as_str(), keep_matching) {
+                ("nil", true) => None,
+                ("nil", false) => Some(GuardStep::Settles(Narrowing::NotNil)),
+                (_, true) => Some(GuardStep::Settles(filter.unwrap_or(Narrowing::NotNil))),
+                (_, false) => filter.map(GuardStep::Refines),
+            };
         }
         return None;
     }
     (branch_is_true && reads_index_target(model, target, access, &cond))
-        .then_some(Narrowing::Truthy)
+        .then_some(GuardStep::Settles(Narrowing::Truthy))
 }
 
 /// Infer the VM type, then apply the selected inline casts.

@@ -16,6 +16,7 @@ use crate::semantic_db::flow::{
 use crate::{LuaMemberKey, LuaType};
 
 use super::super::{member, type_eval};
+use super::guards::GuardStep;
 use super::{
     IndexTarget, MemberTrace, SemanticModel, TargetKey, assignment_antecedent_reachable,
     assignment_target_index, branch_path_reachable, cache, field_rhs_flow_type, flow_assign_stat,
@@ -194,7 +195,8 @@ impl<'db> LocalTableFlow<'db> {
                         return Some(false);
                     }
                     if path.presence.is_none()
-                        && narrow_index_condition(model, &target, None, cond, truthy).is_some()
+                        && let Some(GuardStep::Settles(_)) =
+                            narrow_index_condition(model, &target, None, cond, truthy)
                     {
                         path.presence = Some(FieldPresence::Present);
                     }

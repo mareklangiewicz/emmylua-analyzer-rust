@@ -1,6 +1,6 @@
 //! Shared traversal and syntax matching for guarded array reads.
 
-use super::same_member_access;
+use super::{live_branches, same_member_access};
 use std::collections::HashSet;
 
 use emmylua_parser::{BinaryOperator, LuaAstNode, LuaExpr, LuaIndexExpr, UnaryOperator};
@@ -19,22 +19,32 @@ pub(super) enum AssignStep<A> {
     Established(A),
 }
 
+/// What a condition met on the way back from a read says about the read's value.
+pub(super) enum GuardStep<G> {
+    /// It narrows the value, but an earlier guard may narrow it further: keep walking.
+    Refines(G),
+    /// It proves all the walk looks for: the path ends here.
+    Settles(G),
+}
+
 /// What the incoming paths proved, one proof per path: those ended by a guard, then those ended
 /// by an establishing assignment, each list in walk order. Callers that union them keep that order
-/// (guards first), which a union's display follows.
+/// (guards first), which a union's display follows. A path's guards run from the read backwards.
 pub(super) struct PathProofs<G, A> {
-    pub(super) guards: Vec<G>,
-    pub(super) assigned: Vec<A>,
+    pub(super) guards: Vec<Vec<G>>,
+    pub(super) assigned: Vec<(A, Vec<G>)>,
 }
 
 /// Each incoming path must reach a guard (or an establishing assignment) in the same function
 /// before a loop, goto boundary, or entry point. `guard` says what a condition proves on its
-/// branch (`None`: it is no guard); callers decide which assignments are safe.
-pub(super) fn guarded_on_all_paths<G, A>(
+/// branch (`None`: it is no guard); callers decide which assignments are safe. A path that gets
+/// no further after a refining guard is proven by what refined it: that guard is nearer to the read
+/// than whatever stopped the walk. A branch that never reaches the read counts for nothing.
+pub(super) fn guarded_on_all_paths<G: Clone, A>(
     model: &SemanticModel,
     index: &LuaIndexExpr,
     offset: TextSize,
-    mut guard: impl FnMut(LuaExpr, bool) -> Option<G>,
+    mut guard: impl FnMut(LuaExpr, bool) -> Option<GuardStep<G>>,
     mut check_assignment: impl FnMut(&FlowTree, FlowId) -> Option<AssignStep<A>>,
 ) -> Option<PathProofs<G, A>> {
     let mut proofs = PathProofs {
@@ -43,54 +53,73 @@ pub(super) fn guarded_on_all_paths<G, A>(
     };
     let tree = model.flow_tree()?;
     let closure = LuaClosureId::from_node(index.syntax());
-    let mut pending = vec![tree.get_flow_id_at(offset)?];
+    // A node, and the conditions that refined the value between it and the read.
+    let mut pending = vec![(tree.get_flow_id_at(offset)?, Vec::<(FlowId, G)>::new())];
     let mut visited = HashSet::new();
-    while let Some(current) = pending.pop() {
-        if !visited.insert(current) {
+    while let Some((current, mut refined)) = pending.pop() {
+        let refined_at: Vec<FlowId> = refined.iter().map(|(flow, _)| *flow).collect();
+        if !visited.insert((current, refined_at)) {
             continue;
         }
-        let node = tree.get_flow_node(current)?;
-        match &node.kind {
-            FlowNodeKind::Assignment(ptr) if !ptr.get_syntax_id().get_range().contains(offset) => {
-                if let AssignStep::Established(proof) = check_assignment(&tree, current)? {
-                    proofs.assigned.push(proof);
-                    continue;
+        let proven = |refined: Vec<(FlowId, G)>| refined.into_iter().map(|(_, guard)| guard);
+        // The nodes to walk on to; `None` when the walk is stopped short of a proof.
+        let next = (|| {
+            let node = tree.get_flow_node(current)?;
+            match &node.kind {
+                FlowNodeKind::Assignment(ptr)
+                    if !ptr.get_syntax_id().get_range().contains(offset) =>
+                {
+                    if let AssignStep::Established(proof) = check_assignment(&tree, current)? {
+                        let refined = std::mem::take(&mut refined);
+                        proofs.assigned.push((proof, proven(refined).collect()));
+                        return Some(Vec::new());
+                    }
                 }
-            }
-            // A `---@cast` of this same access between the guard and the read re-types it:
-            // guards before the cast no longer hold (the member trace orders the two).
-            FlowNodeKind::TagCast(cast_ptr)
-                if model
-                    .chunk()
-                    .and_then(|chunk| cast_ptr.to_node(&chunk))
-                    .and_then(|cast| cast.get_key_expr())
-                    .is_some_and(|target| {
-                        same_member_access(model, &target, &LuaExpr::IndexExpr(index.clone()))
-                    }) =>
-            {
-                return None;
-            }
-            FlowNodeKind::TrueCondition(ptr) | FlowNodeKind::FalseCondition(ptr) => {
-                let cond = flow_condition_expr(model, ptr)?;
-                if LuaClosureId::from_node(cond.syntax()) != closure {
+                // A `---@cast` of this same access between the guard and the read re-types it:
+                // guards before the cast no longer hold (the member trace orders the two).
+                FlowNodeKind::TagCast(cast_ptr)
+                    if model
+                        .chunk()
+                        .and_then(|chunk| cast_ptr.to_node(&chunk))
+                        .and_then(|cast| cast.get_key_expr())
+                        .is_some_and(|target| {
+                            same_member_access(model, &target, &LuaExpr::IndexExpr(index.clone()))
+                        }) =>
+                {
                     return None;
                 }
-                if let Some(proof) =
-                    guard(cond, matches!(node.kind, FlowNodeKind::TrueCondition(_)))
-                {
-                    proofs.guards.push(proof);
-                    continue;
+                FlowNodeKind::TrueCondition(ptr) | FlowNodeKind::FalseCondition(ptr) => {
+                    let cond = flow_condition_expr(model, ptr)?;
+                    if LuaClosureId::from_node(cond.syntax()) != closure {
+                        return None;
+                    }
+                    match guard(cond, matches!(node.kind, FlowNodeKind::TrueCondition(_))) {
+                        Some(GuardStep::Settles(proof)) => {
+                            let refined = std::mem::take(&mut refined);
+                            proofs.guards.push(proven(refined).chain([proof]).collect());
+                            return Some(Vec::new());
+                        }
+                        Some(GuardStep::Refines(proof)) => refined.push((current, proof)),
+                        None => {}
+                    }
                 }
+                FlowNodeKind::Start | FlowNodeKind::LoopLabel | FlowNodeKind::NamedLabel(_) => {
+                    return None;
+                }
+                FlowNodeKind::Unreachable => return Some(Vec::new()),
+                _ => {}
             }
-            FlowNodeKind::Start | FlowNodeKind::LoopLabel | FlowNodeKind::NamedLabel(_) => {
-                return None;
-            }
-            FlowNodeKind::Unreachable => continue,
-            _ => {}
-        }
-        match node.antecedent.as_ref()? {
-            FlowAntecedent::Single(next) => pending.push(*next),
-            FlowAntecedent::Multiple(multi) => pending.extend(tree.get_multi_antecedents(*multi)?),
+            Some(match node.antecedent.as_ref()? {
+                FlowAntecedent::Single(next) => vec![*next],
+                FlowAntecedent::Multiple(multi) => {
+                    live_branches(model, &tree, tree.get_multi_antecedents(*multi)?)
+                }
+            })
+        })();
+        match next {
+            Some(nodes) => pending.extend(nodes.into_iter().map(|node| (node, refined.clone()))),
+            None if refined.is_empty() => return None,
+            None => proofs.guards.push(proven(refined).collect()),
         }
     }
     Some(proofs)
