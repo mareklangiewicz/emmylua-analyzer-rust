@@ -1045,7 +1045,9 @@ impl<'a> InferVm<'a> {
         visited: &mut Vec<LuaTypeDeclId>,
     ) -> bool {
         match ty {
-            LuaType::TableConst(_) => Self::table_literal_has_members(model, ty),
+            LuaType::TableConst(table) => {
+                Self::table_literal_has_members(model, ty) && !is_or_default(model, table)
+            }
             LuaType::Object(_) => true,
             LuaType::Ref(id) | LuaType::Def(id) => {
                 let defs = model.type_defs_of(id);
@@ -4531,6 +4533,30 @@ fn primitive_lua_type(p: PrimitiveType) -> LuaType {
             Vec::new(),
         ))),
     }
+}
+
+/// Whether the literal `table` is the default of an `or` (`o.s or {}`). The value may be the left
+/// side, whose unknown type the union with the literal does not keep, so a key the literal lacks
+/// is not known to be missing (#133).
+fn is_or_default(model: &SemanticModel, table: &InFiled<rowan::TextRange>) -> bool {
+    model
+        .syntax_tree_of(table.file_id)
+        .and_then(|tree| {
+            tree.get_red_root()
+                .covering_element(table.value)
+                .ancestors()
+                .find_map(LuaTableExpr::cast)
+        })
+        .filter(|literal| literal.get_range() == table.value)
+        .and_then(|literal| literal.get_parent::<emmylua_parser::LuaBinaryExpr>())
+        .is_some_and(|binary| {
+            binary
+                .get_op_token()
+                .is_some_and(|op| op.get_op() == BinaryOperator::OpOr)
+                && binary
+                    .get_exprs()
+                    .is_some_and(|(_, right)| right.get_range() == table.value)
+        })
 }
 
 /// Whether `ty` is a `TableConst` from an empty table literal.

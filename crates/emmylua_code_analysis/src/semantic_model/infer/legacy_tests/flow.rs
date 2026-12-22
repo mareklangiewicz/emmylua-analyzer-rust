@@ -5752,6 +5752,26 @@ _ = a[2]
     }
 
     #[test]
+    fn test_an_or_default_does_not_prove_a_field_missing() {
+        let mut ws = VirtualWorkspace::new_with_init_std_lib();
+        for source in [
+            "local function f(o)\n  local s = o.s or {}\n  s.c = 1\n  print(s.x.y)\nend\nreturn f",
+            "local function f(o)\n  o.s = o.s or {}\n  o.s.c = 1\n  print(o.s.x.y)\nend\nreturn f",
+            "local function f(o)\n  o.s = o.s or { k = 1 }\n  print(o.s.x.y)\nend\nreturn f",
+        ] {
+            assert!(
+                ws.has_no_diagnostic(DiagnosticCode::NeedCheckNil, source),
+                "{source}"
+            );
+        }
+        // Control: the literal alone does.
+        assert!(!ws.has_no_diagnostic(
+            DiagnosticCode::NeedCheckNil,
+            "local function f()\n  local s = {}\n  s.c = 1\n  print(s.x.y)\nend\nreturn f",
+        ));
+    }
+
+    #[test]
     fn test_wrapping_an_optional_callback_reads_it_before_the_wrapper() {
         // `self.args.on_exit = function() end` assigns a function: a state change like any other
         // write, so the read before it is not that function (lualine `utils/job.lua`).
