@@ -58,7 +58,7 @@ fn forwards_unknown_count(
     let Some(value) = model
         .file_facts()
         .and_then(|facts| facts.decl_by_id(&owner))
-        .filter(|decl| decl.doc_type_syntax.is_none() && decl.multi_return_index.is_none())
+        .filter(|decl| decl.doc_type_syntax.is_none() && decl.multi_return_index.unwrap_or(0) == 0)
         .and_then(|decl| decl.value_expr_syntax)
         .filter(|value| !seen.contains(value))
     else {

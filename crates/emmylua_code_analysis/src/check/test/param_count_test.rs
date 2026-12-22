@@ -702,6 +702,8 @@ fn test_wrapper_of_unknown_call_does_not_prove_a_missing_value() {
         ("wrap(1)", true),
         ("wrap2(1)", true),
         ("maybe(1)", true),
+        ("plain(1)", true),
+        ("second(1)", true),
         ("rec(1)", false),
         // Exactly one value.
         ("cut(1)", false),
@@ -728,6 +730,8 @@ fn test_wrapper_of_unknown_call_does_not_prove_a_missing_value() {
             local function wrap(x) return mod.get(x) end
             local function wrap2(x) return wrap(x) end
             local function maybe(x) if x then return 1 end return mod.get(x) end
+            local plain = function(x) return mod.get(x) end
+            local first, second = 1, function(x) return mod.get(x) end
             local function rec(x) if x then return rec(x) end return 1 end
             local function cut(x) return (mod.get(x)) end
             local function index(x) return mod[x] end
@@ -742,7 +746,7 @@ fn test_wrapper_of_unknown_call_does_not_prove_a_missing_value() {
             local function f()
                 {body}
             end
-            return {{ f, two, wrap, wrap2, maybe, rec, cut, index, declared, overloaded, redefined }}
+            return {{ f, two, wrap, wrap2, maybe, plain, first, second, rec, cut, index, declared, overloaded, redefined }}
             "#
             );
             let diagnostics = check_source(&source);
@@ -777,7 +781,7 @@ fn test_wrapper_of_unknown_call_keeps_its_own_values() {
             DiagnosticCode::ReturnTypeMismatch,
             1,
         ),
-        // Not followed: reassigned, typed by `---@type`, a global, a multi-return slot.
+        // Not followed: reassigned, typed by `---@type`, a global.
         (
             "string, string",
             "return reassigned(1)",
