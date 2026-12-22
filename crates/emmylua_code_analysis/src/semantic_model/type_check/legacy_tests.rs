@@ -174,6 +174,21 @@ mod test {
         let tuple_ty2 = ws.ty("[integer, string]");
         assert!(ws.check_type(&tuple_ty, &tuple_ty2));
         assert!(!ws.check_type(&tuple_ty2, &tuple_ty));
+
+        // A slot the value lacks reads as nil, which only an optional slot takes. An extra slot is
+        // still a mismatch.
+        let optional_ty = ws.ty("[integer, string, integer?]");
+        for (value, fits) in [
+            ("[0, 'x']", true),
+            ("[0, 'x', 1]", true),
+            ("[0]", false),
+            ("['x', 0]", false),
+            ("[0, 'x', 'y']", false),
+            ("[0, 'x', 1, 2]", false),
+        ] {
+            let value_ty = ws.ty(value);
+            assert_eq!(ws.check_type(&optional_ty, &value_ty), fits, "{value}");
+        }
     }
 
     #[test]

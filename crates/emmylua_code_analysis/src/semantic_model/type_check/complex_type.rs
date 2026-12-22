@@ -62,15 +62,14 @@ pub fn check_complex_type_compact(
             LuaType::Tuple(compact_tuple) => {
                 let source_types = source_tuple.get_types();
                 let compact_types = compact_tuple.get_types();
-                if source_types.len() != compact_types.len() {
+                if source_types.len() > compact_types.len() {
                     return Err(context.mismatch(source, compact_type));
                 }
-                check_all(
-                    source_types
-                        .iter()
-                        .zip(compact_types)
-                        .map(|(s, t)| check_general_type_compact(context, s, t)),
-                )
+                // A slot the value lacks reads as nil, as a field an object expects does.
+                check_all(compact_types.iter().enumerate().map(|(index, expected)| {
+                    let actual = source_types.get(index).unwrap_or(&LuaType::Nil);
+                    check_general_type_compact(context, actual, expected)
+                }))
             }
             LuaType::Array(array) => check_all(
                 source_tuple
