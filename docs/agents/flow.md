@@ -232,6 +232,33 @@ Pins: `test_loop_carried_nullable_keeps_its_nil`, `test_loop_carried_find_pair_k
 `test_correlated_guards_keep_nil_after_captured_write` (W1), and upstream's five #1466
 saved-type-guard tests.
 
+## 8. A local's trace has a purpose (`DeclTracePurpose`, cache.rs; `trace_decl`, flow.rs)
+
+One walk answers four questions about a local. The purpose picks where it starts from and what it listens to:
+
+| purpose | base at the declaration | writes | guards | casts | merge |
+|---|---|---|---|---|---|
+| `ReadValue { capture }` | the local's own type (`decl_position_type`, §7) | the written value; with `capture`, only writes inside it | yes | yes | union |
+| `ReadContract(T)` | `T` | end the walk: `T` again, see below | those after the last write | yes | union |
+| `AssignTarget(None)` | the declared type | ignored | ignored | yes | intersection |
+| `AssignTarget(Some(T))` | `T` | ignored | ignored | yes | intersection |
+| `OriginalSignatures(seed)` | the seed's signatures | drop them all (`Unknown`) | only an unreachable branch | remove or drop | the surviving ones |
+
+`ReadContract` asks "if the local could be `T`, what do the guards and casts leave?" Its callers are the callable
+candidates (access.rs) and `may_lack_entry` (flow/entry.rs, `checkers.md`).
+
+Assumptions:
+- **P1.** `ReadContract` starts from `T` on every path. Two walks have to keep that. At a write it hands over to
+  `type_of_decl_assign_contract_at`, which walks on from there as `AssignTarget(Some(T))` for the casts, and then it
+  applies the guards met after the write. So a base changed for one of the two purposes is changed for both.
+  `DeclPosition` once gave the declaration's own type to both: 9652f7bc fixed `ReadContract`, 2166d781 the other.
+- **P2.** A shortcut gives the walk's answer. There are two, and a test that takes one does not run the walk:
+  - `type_of_decl_assign_contract_at` returns `T` at once in a file with no `---@cast` (`has_tag_cast`, for the whole
+    file). Test a change to `AssignTarget`, or to `ReadContract` past a write, with and without an unrelated
+    `---@cast`: the gap 2166d781 closed showed only with one.
+  - `type_of_decl_read_at` returns its fallback when the local has no write before the read, no condition, cast or
+    branch lies between the declaration and the read, and the read is not a captured one (§7).
+
 ## Bug placement (#43 step 3)
 
 | bug | piece, assumption broken | evidence |
