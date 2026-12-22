@@ -2913,6 +2913,11 @@ mod test {
                 "if #L < 1 then return end for _ in pairs(o) do print(L[#L].x) L = other end",
                 false,
             ),
+            // What a closure made there does is not done by the statement that makes it.
+            (
+                "if #L < 1 then return end for _ = 1, 9 do print(L[#L].x) local cb = function() table.remove(L) end cb = nil end",
+                true,
+            ),
             ("while #L > 0 do print(L[#L].x) table.remove(L) end", true),
             (
                 "if #L < 1 then return end for _ = 1, 9 do print(L[#L].x) end",
@@ -3128,6 +3133,14 @@ mod test {
             ("if #L < 2 then return end L[2] = nil return L[1].x", true),
             ("if #L < 1 then return end cb(L) return L[1].x", true),
             (
+                "if #L < 1 then return end local g = function() table.remove(L) end return L[1].x, g",
+                true,
+            ),
+            (
+                "if #L < 1 then return end cb = function() table.remove(L) end return L[1].x",
+                true,
+            ),
+            (
                 "if #L < 1 then return end local t = { remove = cb } t.remove(L) return L[1].x",
                 true,
             ),
@@ -3161,6 +3174,42 @@ mod test {
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// A loop that replaces what holds the list ends the length proved before it, as one that
+    /// replaces the list does: the next pass reads another list.
+    #[test]
+    fn test_a_loop_replacing_the_lists_owner_ends_the_length_guard() {
+        for (guard, body, hits) in [
+            ("#o.r", "print(o.r[1].x) o = p", 1),
+            ("#o.sub.r", "print(o.sub.r[1].x) o.sub = p", 1),
+            ("#o.sub.r", "print(o.sub.r[1].x) o = p", 1),
+            ("#o.r", "print(o.r[1].x) p = o", 0),
+            ("#o.r", "print(o.r[1].x) o = p break", 0),
+        ] {
+            let source = format!(
+                r#"
+            ---@class V
+            ---@field x string
+            ---@class O
+            ---@field r V[]
+            ---@field sub O
+            ---@param o O
+            ---@param p O
+            local function f(o, p)
+                if {guard} < 1 then return end
+                for _ = 1, 9 do {body} end
+            end
+            return f
+            "#
+            );
+            let diagnostics = check_source(&source);
+            assert_eq!(
+                count_by_code(&diagnostics, DiagnosticCode::NeedCheckNil),
+                hits,
+                "{body}: {diagnostics:?}"
+            );
+        }
     }
 
     /// Code in a branch its literal condition never takes keeps its types: only a merge drops it.

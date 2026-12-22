@@ -44,11 +44,13 @@ pub(super) fn shrunk_lists(
             if !is_table_remove(binder, &call) {
                 continue;
             }
-            let in_closure = call
-                .syntax()
-                .ancestors()
-                .take_while(|node| node != expr.syntax())
-                .any(|node| LuaClosureExpr::cast(node).is_some());
+            // `expr` may be the closure itself (`local f = function() table.remove(L) end`).
+            let in_closure = matches!(expr, LuaExpr::ClosureExpr(_))
+                || call
+                    .syntax()
+                    .ancestors()
+                    .take_while(|node| node != expr.syntax())
+                    .any(|node| LuaClosureExpr::cast(node).is_some());
             if !in_closure
                 && let Some(list) = call.get_args_list().and_then(|args| args.get_args().next())
             {
@@ -89,15 +91,15 @@ pub(super) fn shrunk_lists(
 }
 
 /// What the body of `loop_node` does to the lists it indexes, for the loop's entry: the next pass
-/// starts after it (#124). These are its `shrunk_lists`, and each list it assigns anew. A closure's
-/// body is left out, and a statement after which this loop does not go round again.
+/// starts after it (#124). These are its `shrunk_lists`, and each list it assigns anew, itself or
+/// through what holds it (`s = t` replaces `s.list`). A closure's body is left out, and a statement after which this loop does not go round again.
 pub(super) fn loop_shrunk_lists(
     binder: &FlowBinder<'_>,
     loop_node: &LuaSyntaxNode,
 ) -> Vec<(LuaSyntaxId, bool)> {
     let mut lists = Vec::new();
     let mut assigned = Vec::new();
-    let mut indexed = HashSet::new();
+    let mut indexed = Vec::new();
     let mut pending: Vec<LuaSyntaxNode> = loop_node.children().collect();
     while let Some(node) = pending.pop() {
         if LuaClosureExpr::can_cast(node.kind().into()) {
@@ -107,7 +109,7 @@ pub(super) fn loop_shrunk_lists(
         if let Some(prefix) =
             LuaIndexExpr::cast(node.clone()).and_then(|index| index.get_prefix_expr())
         {
-            indexed.insert(prefix.syntax().text().to_string());
+            indexed.push(prefix);
         }
         let (values, vars) = if let Some(assign) = LuaAssignStat::cast(node.clone()) {
             let (vars, values) = assign.get_var_and_expr_list();
@@ -129,12 +131,24 @@ pub(super) fn loop_shrunk_lists(
         assigned.extend(vars);
     }
     // A name or field the loop never indexes needs no entry: most assignments are not of lists.
-    lists.extend(
-        assigned
-            .iter()
-            .filter(|var| indexed.contains(&var.syntax().text().to_string()))
-            .map(|var| (var.get_syntax_id(), false)),
-    );
+    let assigned: HashSet<String> = assigned
+        .iter()
+        .map(|var| var.syntax().text().to_string())
+        .collect();
+    if !assigned.is_empty() {
+        lists.extend(
+            indexed
+                .iter()
+                .filter(|list| {
+                    std::iter::successors(Some((*list).clone()), |link| match link {
+                        LuaExpr::IndexExpr(index) => index.get_prefix_expr(),
+                        _ => None,
+                    })
+                    .any(|link| assigned.contains(&link.syntax().text().to_string()))
+                })
+                .map(|list| (list.get_syntax_id(), false)),
+        );
+    }
     lists
 }
 
