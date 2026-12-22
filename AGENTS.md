@@ -94,7 +94,9 @@ same verdict as a local run:
 3. `gndx emmylua judge`: one CI round (build, test, lint), one CI corpus run of that build, and the diff
    against the installed build's gate run (else the base set's, `gndx emmylua corpus bases`), tagged against upstream and 0.25.1. PASS = no added hit upstream lacks, and
    no hit lost that neospector's truth set (`data/emmylua-corpus/truth/`) labels true. A FAIL lists the lines: reduce
-   each one, fix, back to 1. `gndx emmylua score RUN BASE` gives the label score alone, on kept runs.
+   each one, fix, back to 1. For an added hit, first `probe` a fixture that declares the types your fix now infers. If
+   the installed build reports it too, your fix only unmasked it: fix its own cause in a separate commit (cb1dc02f).
+   The whole diff is in the run's `diff-<base>.txt`. `gndx emmylua score RUN BASE` gives the label score alone, on kept runs.
 4. `gndx builds emmylua install --ci --with-gate`, then `gndx gate all` and `gndx nvim dev check emmylua`
    on the Lua repos. Agents run these without asking. After an upstream merge, move the corpus base set
    to the new runs: `gndx emmylua corpus bases --set=…`.
