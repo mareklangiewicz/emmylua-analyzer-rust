@@ -3,6 +3,7 @@
 
 use emmylua_parser::{LuaAstNode, LuaClosureExpr, LuaExpr, LuaReturnStat};
 
+use crate::semantic_db::facts::own_return_stats;
 use crate::semantic_model::{
     SemanticModel,
     infer::vm::{bind_signature_generics, replace_self_type},
@@ -12,7 +13,7 @@ use crate::semantic_model::{
 };
 use crate::{DiagnosticCode, GenericTpl, LuaType, LuaTypeNode, SemanticId, SignatureDoc, TypeDef};
 
-use super::{CheckContext, Checker, check_return_count::declared_return_type, own_return_stats};
+use super::{CheckContext, Checker, check_return_count::declared_return_type};
 
 pub struct ReturnTypeMismatchChecker;
 

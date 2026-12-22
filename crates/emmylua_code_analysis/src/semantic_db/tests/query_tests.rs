@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use emmylua_parser::{LuaAstNode, LuaIndexExpr};
+use emmylua_parser::{LuaAstNode, LuaClosureExpr, LuaIndexExpr};
 use rowan::{TextRange, TextSize};
 use smol_str::SmolStr;
 
@@ -11,7 +11,7 @@ use crate::def::{
     ConstructorReturnMode, DeclKind, LuaMemberKey, MemberSource, MemberUse, ModuleExport,
     SemanticId, TypeDefKind, TypeVisibility,
 };
-use crate::facts::FileFacts;
+use crate::facts::{FileFacts, own_return_stats};
 use crate::flow::{FlowId, FlowNodeKind};
 use crate::semantic_db::tests::portable_test_root;
 use crate::types::{LiteralShell, PrimitiveType, TypeShell};
@@ -3026,4 +3026,64 @@ fn test_named_members_are_the_full_list_filtered_by_name() {
         f.len() >= 2,
         "repeated `f` declarations are all listed: {f:?}"
     );
+}
+
+#[test]
+fn own_return_stats_skips_nested_closures() {
+    let mut db = setup();
+    let fid = set_test_file(
+        &mut db,
+        1,
+        "a.lua",
+        "local f = function(a) if a then return 1 end local g = function() return 2 end return 3 end",
+    );
+    let root = db.syntax_tree_of(fid).expect("tree").get_red_root();
+    let returned: Vec<Vec<String>> = root
+        .descendants()
+        .filter_map(LuaClosureExpr::cast)
+        .map(|closure| {
+            own_return_stats(&closure)
+                .iter()
+                .filter_map(|stat| stat.get_expr_list().next())
+                .map(|expr| expr.syntax().text().to_string())
+                .collect()
+        })
+        .collect();
+    assert_eq!(returned, [vec!["1", "3"], vec!["2"]]);
+}
+
+#[test]
+fn fixed_local_value_is_the_initializer_nothing_replaces() {
+    use crate::semantic_db::query;
+
+    for (source, fixed) in [
+        ("local x = {}", true),
+        ("local function x() end", true),
+        ("local x = {} x.k = 1", true),
+        ("local x = {} x = 1", false),
+        ("local function x() end function x() end", false),
+        ("x = {}", false),
+        ("local function f(x) end", false),
+        ("local x", false),
+    ] {
+        let mut db = setup();
+        let fid = set_test_file(&mut db, 1, "a.lua", source);
+        let other = set_test_file(&mut db, 2, "b.lua", "local x = {}");
+        let decl = db
+            .file_facts_of(fid)
+            .and_then(|facts| facts.decl_named("x"))
+            .expect("x");
+        let expected = decl.value_expr_syntax.filter(|_| fixed);
+        assert_eq!(expected.is_some(), fixed, "{source}");
+        assert_eq!(
+            query::fixed_local_value(&db, fid, &decl.id),
+            expected,
+            "{source}"
+        );
+        assert_eq!(
+            query::fixed_local_value(&db, other, &decl.id),
+            None,
+            "asked from another file: {source}"
+        );
+    }
 }

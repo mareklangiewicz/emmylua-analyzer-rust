@@ -11,9 +11,10 @@ use emmylua_parser::{
 use crate::DiagnosticCode;
 use crate::LuaType;
 use crate::semantic_db::def::{DeclKind, Signature};
+use crate::semantic_db::facts::own_return_stats;
 use crate::semantic_model::SemanticModel;
 
-use super::{CheckContext, Checker, own_return_stats};
+use super::{CheckContext, Checker};
 
 pub struct IncompleteSignatureDocChecker;
 

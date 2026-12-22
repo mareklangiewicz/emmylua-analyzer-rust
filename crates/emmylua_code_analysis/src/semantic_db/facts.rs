@@ -891,6 +891,18 @@ fn module_block_flow(
     flow
 }
 
+/// The return statements belonging to this closure itself, not to a closure nested inside it.
+pub(crate) fn own_return_stats(closure: &LuaClosureExpr) -> Vec<LuaReturnStat> {
+    closure
+        .descendants::<LuaReturnStat>()
+        .filter(|stat| {
+            stat.ancestors::<LuaClosureExpr>()
+                .next()
+                .is_some_and(|expr| &expr == closure)
+        })
+        .collect()
+}
+
 pub(crate) fn closure_can_fall_through(
     closure: &LuaClosureExpr,
     is_never_call: &impl Fn(&LuaCallExpr) -> bool,

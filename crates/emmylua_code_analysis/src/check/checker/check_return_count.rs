@@ -15,13 +15,14 @@ use emmylua_parser::{
 
 use crate::DiagnosticCode;
 use crate::semantic_db::def::Signature;
+use crate::semantic_db::facts::own_return_stats;
 use crate::semantic_model::{
     SemanticModel,
     result_pack::{ResultPack, can_expand_results},
 };
 use crate::{GenericTpl, LuaType};
 
-use super::{CheckContext, Checker, own_return_stats};
+use super::{CheckContext, Checker};
 
 pub struct CheckReturnCountChecker;
 

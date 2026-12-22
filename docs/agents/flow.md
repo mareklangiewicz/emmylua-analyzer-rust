@@ -157,13 +157,13 @@ Assumptions:
 (signature.rs) runs the inference VM: a static member read `t.x` there is `IndexMember(Static)`
 (vm.rs), the prefix's VM type indexed, with no member trace. Only a dynamic key (vm.rs) and
 a call argument (vm.rs) re-enter flow. So instrumenting §1 for a checker on the VM path shows
-nothing fire (#49 looked like this; its cause was the owner's own decl trace, see the table). At fork
-0883e61a, `grep -rn 'type_of_expr_at(' src/check/checker/`: only need_check_nil,
-unnecessary_assert, assign_type_mismatch, call_non_callable, undefined_field,
-return_type_mismatch and check_return_count call it (some also call `type_of_expr`, so check
-the call site); every other checker (unnecessary_if,
-param_type_check, cast_type_mismatch, …) reads member values without flow. Grep again before
-relying on this list.
+nothing fire (#49 looked like this; its cause was the owner's own decl trace, see the table).
+At fork 4b0ac1b4, `grep -rnE 'type_of_expr_at\(|ResultPack::from_expr' src/check/checker/`:
+need_check_nil, unnecessary_assert, unnecessary_if, assign_type_mismatch, call_non_callable,
+undefined_field and param_count call it; check_return_count, return_type_mismatch, param_count
+and param_type_check (a last call's later results) reach it through `ResultPack::from_expr`.
+Some also call `type_of_expr`, so check the call site. Every other checker
+(cast_type_mismatch, …) reads member values without flow. Grep again before relying on this list.
 
 - `member_missing_in_union` (access.rs), used by `param_type_check.rs`: for an
   index-expression argument whose prefix is a union with a component lacking the key, the checker

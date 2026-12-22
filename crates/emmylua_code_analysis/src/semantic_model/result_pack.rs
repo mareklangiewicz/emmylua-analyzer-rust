@@ -3,8 +3,8 @@
 use emmylua_parser::{LuaAstNode, LuaExpr, LuaLiteralToken, LuaSyntaxId};
 
 use crate::{
-    LuaType, VariadicType, check::checker::own_return_stats,
-    semantic_db::query::body_typed_local_closure,
+    LuaType, VariadicType,
+    semantic_db::{facts::own_return_stats, query::body_typed_local_closure},
 };
 
 use super::{

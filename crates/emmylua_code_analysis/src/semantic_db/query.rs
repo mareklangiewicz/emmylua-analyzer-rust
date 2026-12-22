@@ -3091,34 +3091,38 @@ pub(crate) fn local_never_returns(
     const MAX_DEPTH: usize = 2;
     depth < MAX_DEPTH
         && body_typed_local_closure(db, file, owner).is_some_and(|closure| {
-            let returns = closure.descendants::<LuaReturnStat>().any(|stat| {
-                stat.ancestors::<LuaClosureExpr>()
-                    .next()
-                    .is_some_and(|own| own == closure)
-            });
-            !returns && !closure_falls_through(db, file, &closure, depth + 1)
+            facts::own_return_stats(&closure).is_empty()
+                && !closure_falls_through(db, file, &closure, depth + 1)
         })
 }
 
-/// The closure of `owner`, a local of `file` that nothing reassigns and whose docs declare no
-/// results or overloads: only its body says what a call of it gives.
+/// The initializer of `owner`, when it is a local of `file` that nothing gives another value.
+pub(crate) fn fixed_local_value(
+    db: &SemanticDatabase,
+    file: FileId,
+    owner: &SemanticId,
+) -> Option<LuaSyntaxId> {
+    if !matches!(owner, SemanticId::Decl(key) if key.file_id == file) {
+        return None;
+    }
+    let decl = db.file_facts_of(file)?.decl_by_id(owner)?;
+    let value = decl.value_expr_syntax?;
+    (matches!(decl.kind, DeclKind::Local { .. })
+        && !db.flow_tree_of(file)?.is_decl_rewritten(owner, value))
+    .then_some(value)
+}
+
+/// The closure that is the `fixed_local_value` of `owner`, when its docs declare no results or
+/// overloads: only its body says what a call of it gives. A `---@type` on the local is the
+/// caller's to check.
 pub(crate) fn body_typed_local_closure(
     db: &SemanticDatabase,
     file: FileId,
     owner: &SemanticId,
 ) -> Option<LuaClosureExpr> {
-    if !matches!(owner, SemanticId::Decl(key) if key.file_id == file) {
-        return None;
-    }
-    let facts = db.file_facts_of(file)?;
-    let decl = facts.decl_by_id(owner)?;
-    let value = decl.value_expr_syntax?;
-    let signature = facts.signature_by_closure(value)?;
-    if !matches!(decl.kind, DeclKind::Local { .. })
-        || signature.declares_returns()
-        || signature.has_overloads()
-        || db.flow_tree_of(file)?.is_decl_rewritten(owner, value)
-    {
+    let value = fixed_local_value(db, file, owner)?;
+    let signature = db.file_facts_of(file)?.signature_by_closure(value)?;
+    if signature.declares_returns() || signature.has_overloads() {
         return None;
     }
     let root = db.syntax_tree_of(file)?.get_red_root();

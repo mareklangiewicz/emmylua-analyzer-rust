@@ -2156,21 +2156,14 @@ fn member_call_returns_never(model: &SemanticModel, call: &emmylua_parser::LuaCa
             return None;
         };
         let owner = model.resolve_name(owner_name.get_position())?;
-        if !matches!(&owner, SemanticId::Decl(key) if key.file_id == model.file_id()) {
+        let table = semantic_db::query::fixed_local_value(model.db(), model.file_id(), &owner)?;
+        if !LuaTableExpr::can_cast(table.get_kind()) {
             return None;
         }
         let emmylua_parser::LuaIndexKey::Name(key) = callee.get_index_key()? else {
             return None;
         };
         let facts = model.file_facts()?;
-        let decl = facts.decl_by_id(&owner)?;
-        let table = decl.value_expr_syntax?;
-        if !matches!(decl.kind, DeclKind::Local { .. })
-            || !LuaTableExpr::can_cast(table.get_kind())
-            || model.flow_tree()?.is_decl_rewritten(&owner, table)
-        {
-            return None;
-        }
         let mut writes = facts.members_of_owner_named(&owner, key.get_name_text());
         let value = writes.next()?.value_syntax?;
         if writes.next().is_some() {
