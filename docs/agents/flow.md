@@ -31,6 +31,8 @@ Assumptions:
   value. Position is not path: the write may sit on a branch the read's path skips.
 - **A3.** A member with no id (step f) is the VM's business. The VM types a missing member of a
   table as `Nil`.
+  Not for a literal that is the default of an `or` (`o.s or {}`, `is_or_default`, #133): the value may be the
+  left side, whose unknown type the union drops.
 
 ## 2. The subject: what a member trace tracks
 
@@ -119,6 +121,9 @@ At a `Multiple` antecedent:
 Assumptions:
 - **M1.** Every branch's answer is about the same subject. True by construction inside one trace,
   but which subject the trace runs on is chosen above it, in the read layer (A1, S1).
+- **M3.** A call never returns by its declared `never`, or, for a local function of this file, by its body: no
+  `return` and no reachable end (`local_never_returns`, #132). The same rule drops the implicit "returns nothing" at
+  the end of a function that ends in such a call.
 - **M2.** Guards distribute over the merge: narrowing each branch, then merging, equals narrowing
   the merge. That is what lets the memo (below) apply guards to a cached merged state.
 

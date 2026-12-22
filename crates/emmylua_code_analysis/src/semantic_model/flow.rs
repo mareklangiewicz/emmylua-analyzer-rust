@@ -2128,6 +2128,13 @@ fn call_stat_returns_never(
     let Some(call_expr) = call_stat.get_call_expr() else {
         return false;
     };
+    // A local helper that only throws says so by its body, not by a declared type.
+    if let Some(LuaExpr::NameExpr(callee)) = call_expr.get_prefix_expr()
+        && let Some(owner) = model.resolve_name(callee.get_position())
+        && semantic_db::query::local_never_returns(model.db(), model.file_id(), &owner, 0)
+    {
+        return true;
+    }
     // Prefer signature projection; do not fall back to the VM when there is no signature. For many ordinary calls in large linear fragments,
     // VM evaluation repeatedly recurses into member reads in table arguments, causing nested flow backtracks.
     if let Some(ty) = call_signature_return(model, &call_expr) {
@@ -5548,12 +5555,7 @@ pub(super) fn is_rewritten(
     owner: &SemanticId,
     original: emmylua_parser::LuaSyntaxId,
 ) -> bool {
-    tree.decl_assignment_flows(owner).any(|flow| {
-        tree.get_flow_effects(flow).iter().any(|effect| {
-            matches!(effect, FlowEffect::AssignDecl { decl, value_syntax }
-                if decl == owner && *value_syntax != original)
-        })
-    })
+    tree.is_decl_rewritten(owner, original)
 }
 
 /// Get a local variable's initializer expression (one level only, does not follow alias chains).

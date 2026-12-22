@@ -5699,6 +5699,59 @@ _ = a[2]
     }
 
     #[test]
+    fn test_a_local_helper_that_only_throws_ends_its_branch() {
+        let source = |helpers: &str| {
+            format!(
+                r#"
+                {helpers}
+                ---@param v string?
+                local function guard(v)
+                    if not v then fail("x") end
+                    print(v:len())
+                end
+                local function find(v)
+                    for _, x in ipairs(v) do
+                        if x then return {{ n = 1 }} end
+                    end
+                    fail("none")
+                end
+                local function use(v)
+                    print(find(v).n)
+                end
+                return {{ guard, find, use }}
+                "#
+            )
+        };
+        let mut ws = VirtualWorkspace::new_with_init_std_lib();
+        for helpers in [
+            "local function fail(m) error(m) end",
+            "local fail = function(m) error(m, 2) end",
+            "local function fail(m) if m then error(m) else error('?') end end",
+            "local function throw(m) error(m) end\nlocal function fail(m) throw(m) end",
+        ] {
+            assert!(
+                ws.has_no_diagnostic(DiagnosticCode::NeedCheckNil, &source(helpers)),
+                "{helpers}"
+            );
+        }
+        // Controls: helpers that may come back, or that are not what the call runs.
+        for helpers in [
+            "local function fail(m) print(m) end",
+            "local function fail(m) if m then error(m) end end",
+            "local function fail(m) if m == 1 then return end error(m) end",
+            "local function fail(m) error(m) end\nfail = print",
+            "local function fail(m) fail(m) end",
+            "local function fail(m) pcall(error, m) end",
+            "local function fail(m) local f = function() error(m) end return f end",
+        ] {
+            assert!(
+                !ws.has_no_diagnostic(DiagnosticCode::NeedCheckNil, &source(helpers)),
+                "{helpers}"
+            );
+        }
+    }
+
+    #[test]
     fn test_wrapping_an_optional_callback_reads_it_before_the_wrapper() {
         // `self.args.on_exit = function() end` assigns a function: a state change like any other
         // write, so the read before it is not that function (lualine `utils/job.lua`).

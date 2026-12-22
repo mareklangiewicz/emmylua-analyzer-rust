@@ -1053,7 +1053,7 @@ fn module_stat_flow(
         LuaStat::CallExprStat(stat)
             if stat
                 .get_call_expr()
-                .is_some_and(|call| call.is_error() && is_never_call(&call)) =>
+                .is_some_and(|call| is_never_call(&call)) =>
         {
             ModuleReturnFlow::default()
         }

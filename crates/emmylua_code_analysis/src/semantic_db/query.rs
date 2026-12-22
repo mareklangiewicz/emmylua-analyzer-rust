@@ -3049,18 +3049,78 @@ pub(crate) fn closure_can_fall_through(
     file: FileId,
     closure: &LuaClosureExpr,
 ) -> bool {
+    closure_falls_through(db, file, closure, 0)
+}
+
+/// `depth`: how many callees this body is away from the one asked about (`local_never_returns`).
+fn closure_falls_through(
+    db: &SemanticDatabase,
+    file: FileId,
+    closure: &LuaClosureExpr,
+    depth: usize,
+) -> bool {
     facts::closure_can_fall_through(closure, &|call| {
         let Some(LuaExpr::NameExpr(name)) = call.get_prefix_expr() else {
             return false;
         };
-        let Some(SemanticId::Decl(key)) = resolve_name(db, file, name.get_position()) else {
+        let Some(owner @ SemanticId::Decl(key)) = &resolve_name(db, file, name.get_position())
+        else {
             return false;
         };
+        if !call.is_error() {
+            return local_never_returns(db, file, owner, depth);
+        }
         db.is_std_file(key.file_id)
             // A deferred call can observe a later global replacement.
             && global_decls_named_for_file(db, file, "error").iter().all(|decl| {
                 matches!(decl, SemanticId::Decl(key) if db.workspace_id_of(key.file_id).is_none_or(|id| id.is_std()))
             })
+    })
+}
+
+/// Whether calling the local function `owner` of `file` never comes back, by its body: it has no
+/// `return` and cannot reach its end (`local function fail(m) error(m) end`, or a call of such a
+/// function), #132. Only for a local that nothing reassigns and that declares no results or overloads.
+pub(crate) fn local_never_returns(
+    db: &SemanticDatabase,
+    file: FileId,
+    owner: &SemanticId,
+    depth: usize,
+) -> bool {
+    // A helper of a helper; deeper chains (and recursion) end here, as "may return".
+    const MAX_DEPTH: usize = 2;
+    let body = || {
+        let SemanticId::Decl(key) = owner else {
+            return None;
+        };
+        if depth >= MAX_DEPTH || key.file_id != file {
+            return None;
+        }
+        let facts = db.file_facts_of(file)?;
+        let decl = facts.decl_by_id(owner)?;
+        let value = decl.value_expr_syntax?;
+        let signature = facts.signature_by_closure(value)?;
+        let has_overloads = signature
+            .docs
+            .as_ref()
+            .is_some_and(|docs| !docs.overloads.is_empty());
+        if !matches!(decl.kind, DeclKind::Local { .. })
+            || signature.declares_returns()
+            || has_overloads
+            || db.flow_tree_of(file)?.is_decl_rewritten(owner, value)
+        {
+            return None;
+        }
+        let root = db.syntax_tree_of(file)?.get_red_root();
+        LuaClosureExpr::cast(value.to_node_from_root(&root)?)
+    };
+    body().is_some_and(|closure| {
+        let returns = closure.descendants::<LuaReturnStat>().any(|stat| {
+            stat.ancestors::<LuaClosureExpr>()
+                .next()
+                .is_some_and(|own| own == closure)
+        });
+        !returns && !closure_falls_through(db, file, &closure, depth + 1)
     })
 }
 

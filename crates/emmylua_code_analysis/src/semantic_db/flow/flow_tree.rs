@@ -503,6 +503,16 @@ impl FlowTree {
         self.decl_assignments.contains_key(decl)
     }
 
+    /// Whether anything but its `original` value is assigned to `decl`.
+    pub(crate) fn is_decl_rewritten(&self, decl: &SemanticId, original: LuaSyntaxId) -> bool {
+        self.decl_assignment_flows(decl).any(|flow| {
+            self.get_flow_effects(flow).iter().any(|effect| {
+                matches!(effect, FlowEffect::AssignDecl { decl: written, value_syntax }
+                    if written == decl && *value_syntax != original)
+            })
+        })
+    }
+
     pub(crate) fn decl_assignment_flows(
         &self,
         decl: &SemanticId,
