@@ -3292,4 +3292,34 @@ mod test {
             );
         }
     }
+
+    /// `function f() end` on a local declared before it gives the local its value, as `f = function() end`
+    /// does (#135).
+    #[test]
+    fn test_function_statement_assigns_a_declared_local() {
+        for (body, hits) in [
+            ("local f\nfunction f(n) return n end\nf(1)", 0),
+            ("local f, _g\nfunction f(n) return n end\nf(1)", 0),
+            // An annotated local keeps its declared type, without the nil.
+            (
+                "---@type (fun(n: integer): integer)?\nlocal f\nfunction f(n) return n end\nf(1)",
+                0,
+            ),
+            (
+                "local f\nif c then function f() end else function f() end end\nf()",
+                0,
+            ),
+            ("local f\nif c then function f() end end\nf()", 1),
+            ("local f\nfunction f() end\nif c then f = nil end\nf()", 1),
+        ] {
+            let source =
+                format!("---@param c boolean\nlocal function run(c)\n{body}\nend\nreturn run");
+            let diagnostics = check_source(&source);
+            assert_eq!(
+                count_by_code(&diagnostics, DiagnosticCode::NeedCheckNil),
+                hits,
+                "{body}: {diagnostics:#?}"
+            );
+        }
+    }
 }

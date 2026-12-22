@@ -2959,6 +2959,24 @@ enum DeclTraceFrame {
     },
 }
 
+/// The value `function f() end` gives an annotated local: the declared type, whose overloads the
+/// function's own signature does not show, but not its nil.
+fn declared_function_type(
+    model: &SemanticModel,
+    tree: &FlowTree,
+    decl: &SemanticId,
+    frame: &DeclAssignmentFrame,
+) -> Option<LuaType> {
+    let node = tree.get_flow_node(frame.flow_id)?;
+    let annotated = model
+        .file_facts()?
+        .decl_by_id(decl)?
+        .doc_type_syntax
+        .is_some();
+    (annotated && matches!(node.kind, FlowNodeKind::ImplFunc(_)))
+        .then(|| remove_type(frame.base_before.clone(), &LuaType::Nil))
+}
+
 /// Evaluate one assignment after its predecessor type is known. Both linear
 /// frames and assignments at joins use the same coercion and reachability rules.
 fn apply_decl_assignment(
@@ -2969,15 +2987,17 @@ fn apply_decl_assignment(
     narrowed_before: LuaType,
     mode: TraceMode,
 ) -> ControlFlow<LuaType, LuaType> {
-    let value_ty = assigned_value_type(
-        model,
-        tree,
-        decl,
-        frame.flow_id,
-        frame.assign_pos,
-        frame.value_syntax,
-        &narrowed_before,
-    );
+    let value_ty = declared_function_type(model, tree, decl, &frame).unwrap_or_else(|| {
+        assigned_value_type(
+            model,
+            tree,
+            decl,
+            frame.flow_id,
+            frame.assign_pos,
+            frame.value_syntax,
+            &narrowed_before,
+        )
+    });
     // The new value has not the length a guard proved for the old one (#124).
     let narrowed_before = if is_decl_self_assignment(model, decl, frame.value_syntax) {
         narrowed_before
@@ -3374,11 +3394,13 @@ fn trace_decl_uncached(
             }
         }
         match &node.kind {
-            FlowNodeKind::Assignment(assign_ptr) => {
-                // Value reads apply assignment effects; assignment targets ignore them. A captured
-                // read skips the assignments outside its closure.
-                let assign_pos = assign_ptr.get_syntax_id().get_range().start();
+            FlowNodeKind::Assignment(_) | FlowNodeKind::ImplFunc(_) => {
+                // Value reads apply assignment effects, `function f() end` included (#135);
+                // assignment targets ignore them. A captured read skips the assignments outside
+                // its closure.
                 if let DeclTracePurpose::ReadValue { capture } = purpose
+                    && let Some(assign) = node.kind.assignment_syntax()
+                    && let assign_pos = assign.get_range().start()
                     && capture.is_none_or(|closure| closure.contains(assign_pos))
                 {
                     for effect in tree.get_flow_effects(current) {
@@ -7334,15 +7356,8 @@ fn decl_branch_is_pure(
         };
         match &node.kind {
             FlowNodeKind::Assignment(_) | FlowNodeKind::ImplFunc(_) => {
-                if match purpose {
-                    DeclTracePurpose::ReadValue { .. } => {
-                        matches!(node.kind, FlowNodeKind::Assignment(_))
-                    }
-                    DeclTracePurpose::AssignTarget(_) => false,
-                    DeclTracePurpose::ReadContract(_) | DeclTracePurpose::OriginalSignatures(_) => {
-                        true
-                    }
-                } && tree.get_flow_effects(current).iter().any(
+                if !matches!(purpose, DeclTracePurpose::AssignTarget(_))
+                    && tree.get_flow_effects(current).iter().any(
                     |effect| matches!(effect, FlowEffect::AssignDecl { decl: d, .. } if d == decl),
                 ) {
                     return false;
