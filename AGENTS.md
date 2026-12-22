@@ -20,6 +20,10 @@ start at pinned issue #1. Commands: `gndx emmylua --help`, `gndx builds emmylua 
   (widen by kind, give up to the declared type, `unknown`). Park a fix when it adds a fixpoint or
   re-evaluates bodies, costs > ~5% gate time, or removes ≤ ~3 hits at the price of a new concept.
   Go ahead when it deletes a special case, unifies two paths, or is a one-line change at the root.
+- **Pick work by cause.** Name the one rule that is wrong and count its hits on the whole corpus before changing
+  code: `gndx emmylua corpus hits RUN --code=… --message=… --source=PATTERN` lists them with their source lines, per
+  tree. An issue's old count is a lead: recount it, and `probe` its repro on the installed build first (#48 was fixed
+  for a month and still open).
 - **Chase only clear slowdowns:** large and reproducible in one short run. Record the numbers and
   park the rest (#34).
 - **Upstream is Marek's call.** Prepare locally; upstream PRs open as drafts. Mention upstream in
