@@ -3531,7 +3531,8 @@ fn trace_decl_uncached(
                     };
                     break 'trace match purpose {
                         DeclTracePurpose::OriginalSignatures(_)
-                        | DeclTracePurpose::ReadContract(_) => Some(
+                        | DeclTracePurpose::ReadContract(_)
+                        | DeclTracePurpose::AssignTarget(Some(_)) => Some(
                             decl_trace_base(model, decl, purpose, &initial_path)
                                 .unwrap_or(LuaType::Unknown),
                         ),

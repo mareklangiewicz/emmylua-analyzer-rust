@@ -15,8 +15,8 @@ use crate::{LuaMemberKey, LuaType};
 
 use super::guards::unparenthesized;
 use super::{
-    ExprCastMode, SemanticModel, apply_expr_casts, guarded_index_type, numeric_for_loop_index,
-    type_of_decl_contract_at,
+    ExprCastMode, SemanticModel, apply_expr_casts_to_node, guarded_index_type,
+    numeric_for_loop_index, type_of_decl_contract_at,
 };
 
 /// Whether `expr`, which its type calls truthy, may still be nil because an entry is missing.
@@ -48,7 +48,7 @@ fn value_may_lack_entry(
                     model,
                     &decl,
                     offset,
-                    or_nil(model.type_of_expr_at(name.get_syntax_id(), offset)),
+                    LuaType::optional(model.type_of_expr_at(name.get_syntax_id(), offset)),
                 )
                 .is_nullable()
         }
@@ -86,8 +86,8 @@ fn holds_entry_read(
     let tree = model.flow_tree()?;
     let root = model.syntax_tree()?.get_red_root();
     let written = tree
-        .decl_assignments_of(decl)
-        .flat_map(|(_, flow_id)| tree.get_flow_effects(flow_id))
+        .decl_assignment_flows(decl)
+        .flat_map(|flow_id| tree.get_flow_effects(flow_id))
         .filter_map(|effect| match effect {
             FlowEffect::AssignDecl {
                 decl: assigned,
@@ -110,25 +110,26 @@ fn index_may_lack_entry(model: &SemanticModel, index: &LuaIndexExpr) -> Option<b
     let prefix_type = model.type_of_expr_at(prefix.get_syntax_id(), offset);
     let value = match index.get_index_key()? {
         LuaIndexKey::Expr(key) => {
+            let key_type = model.type_of_expr_at(key.get_syntax_id(), key.get_position());
+            let value = match member_key_from_literal(&key_type) {
+                Some(key) => signature_value(model, &prefix_type, &key)?,
+                None => index_signature_type(model, &prefix_type, &key_type)?,
+            };
             // `for i = 1, #t do t[i]`: within the border, as the read's own type assumes.
             if numeric_for_loop_index(model, &key, &prefix) {
                 return Some(false);
             }
-            let key_type = model.type_of_expr_at(key.get_syntax_id(), offset);
-            match member_key_from_literal(&key_type) {
-                Some(key) => signature_value(model, &prefix_type, &key)?,
-                None => index_signature_type(model, &prefix_type, &key_type)?,
-            }
+            value
         }
         key => signature_value(model, &prefix_type, &member_key_from_index_key(&key)?)?,
     };
-    let value = or_nil(value);
-    let value = apply_expr_casts(model, index.get_syntax_id(), value, ExprCastMode::All);
-    if !value.is_nullable() {
-        return Some(false);
-    }
-    // No proof on some path leaves the nil in.
-    Some(guarded_index_type(model, index, offset, &value).is_none_or(|ty| ty.is_nullable()))
+    let value = LuaType::optional(value);
+    let value = apply_expr_casts_to_node(model, index.syntax(), value, ExprCastMode::All);
+    // A cast may drop the nil, and so may a guard, but only with proof on every path.
+    Some(
+        value.is_nullable()
+            && guarded_index_type(model, index, offset, &value).is_none_or(|ty| ty.is_nullable()),
+    )
 }
 
 /// What an index signature gives for a literal key. A named member wins over the signature.
@@ -141,8 +142,4 @@ fn signature_value(
         return None;
     }
     index_signature_for_key(model, prefix_type, key)
-}
-
-fn or_nil(ty: LuaType) -> LuaType {
-    LuaType::from_vec(vec![ty, LuaType::Nil])
 }

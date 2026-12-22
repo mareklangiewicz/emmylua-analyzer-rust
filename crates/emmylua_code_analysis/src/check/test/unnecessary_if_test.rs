@@ -876,10 +876,13 @@ fn test_index_signature_read_may_find_no_entry() {
              local function f(t, s, o, c, deep, k, q, b)\n{body}\nend\nreturn f"
         )
     };
-    let codes = [
-        DiagnosticCode::UnnecessaryIf,
-        DiagnosticCode::UnnecessaryAssert,
-    ];
+    let code_of = |body: &str| {
+        if body.contains("assert(") {
+            DiagnosticCode::UnnecessaryAssert
+        } else {
+            DiagnosticCode::UnnecessaryIf
+        }
+    };
     let mut wrong = Vec::new();
     for body in [
         "if t[k] then print(1) end",
@@ -902,60 +905,36 @@ fn test_index_signature_read_may_find_no_entry() {
         "local v = t[k]\nlocal function g()\n  if v then print(1) end\nend\ng()",
         // Coarse: an entry read among a local's writes counts for all its reads, so this true one goes too.
         "local v = t[k]\nv = c\nif v then print(1) end",
+        // A cast anywhere in the file makes the trace walk past the write, back to the declaration.
+        "local z = c\n---@cast z EntryBox\nlocal v = c\nv = t[k]\nif v then print(z) end",
         // A guard on another key, before a write, or on one branch only proves nothing.
         "if t[q] then\n  if t[k] then print(1) end\nend",
         "if not t[k] then return end\nt[k] = nil\nif t[k] then print(1) end",
         "local v = t[k]\nif not v then return end\nv = t[q]\nif v then print(1) end",
         "local v = t[k]\nif b then\n  if not v then return end\nend\nif v then print(1) end",
     ] {
-        for code in codes {
-            if !ws.has_no_diagnostic(code, &source(body)) {
-                wrong.push(format!("reported {code:?}:\n{body}"));
-            }
+        if !ws.has_no_diagnostic(code_of(body), &source(body)) {
+            wrong.push(format!("reported:\n{body}"));
         }
     }
     // Still redundant: a guard or a write on every path, a fallback, a cast, a declared type, a named field.
-    for (code, body) in [
-        (
-            codes[0],
-            "if not t[k] then return end\nif t[k] then print(1) end",
-        ),
-        (codes[0], "t[k] = c\nif t[k] then print(1) end"),
-        (
-            codes[0],
-            "if not t[k] then t[k] = c end\nif t[k] then print(1) end",
-        ),
-        (
-            codes[0],
-            "local v = t[k]\nif not v then return end\nif v then print(1) end",
-        ),
-        (
-            codes[1],
-            "local v = t[k]\nif v == nil then return end\nassert(v)",
-        ),
-        (codes[0], "local v = t[k] or c\nif v then print(1) end"),
-        (codes[0], "if t[k] or c then print(1) end"),
-        (
-            codes[0],
-            "local v = t[k] --[[@as EntryBox]]\nif v then print(1) end",
-        ),
-        (
-            codes[0],
-            "local v = t[k] ---@type EntryBox\nif v then print(1) end",
-        ),
-        (codes[0], "if c.named then print(1) end"),
-        (codes[1], "assert(c.named)"),
-        (
-            codes[0],
-            "for i = 1, #t do\n  if t[i] then print(1) end\nend",
-        ),
-        (
-            codes[0],
-            "for _, v in pairs(t) do\n  if v then print(1) end\nend",
-        ),
+    for body in [
+        "if not t[k] then return end\nif t[k] then print(1) end",
+        "t[k] = c\nif t[k] then print(1) end",
+        "if not t[k] then t[k] = c end\nif t[k] then print(1) end",
+        "local v = t[k]\nif not v then return end\nif v then print(1) end",
+        "local v = t[k]\nif v == nil then return end\nassert(v)",
+        "local v = t[k] or c\nif v then print(1) end",
+        "if t[k] or c then print(1) end",
+        "local v = t[k] --[[@as EntryBox]]\nif v then print(1) end",
+        "local v = t[k] ---@type EntryBox\nif v then print(1) end",
+        "if c.named then print(1) end",
+        "assert(c.named)",
+        "for i = 1, #t do\n  if t[i] then print(1) end\nend",
+        "for _, v in pairs(t) do\n  if v then print(1) end\nend",
     ] {
-        if ws.has_no_diagnostic(code, &source(body)) {
-            wrong.push(format!("missing {code:?}:\n{body}"));
+        if ws.has_no_diagnostic(code_of(body), &source(body)) {
+            wrong.push(format!("missing:\n{body}"));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n---\n"));
