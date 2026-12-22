@@ -3522,7 +3522,11 @@ fn expr_type_chain(
 ) -> Option<TypeShell> {
     let mut current = expr;
     let mut frames: Vec<ChainFrame> = Vec::new();
-    loop {
+    let cast = loop {
+        // A cast replaces whatever the expression under it is.
+        if let Some(doc_type) = facts.as_cast(current.get_syntax_id()) {
+            break Some(doc_type);
+        }
         match current {
             LuaExpr::CallExpr(call) => {
                 let prefix = call.get_prefix_expr()?;
@@ -3539,10 +3543,24 @@ fn expr_type_chain(
                 frames.push(ChainFrame::Paren);
                 current = inner;
             }
-            _ => break,
+            _ => break None,
         }
-    }
-    let mut shell = expr_type_node(db, facts, file, config, current);
+    };
+    let mut shell = match cast {
+        Some(doc_type) => {
+            // `x --[[@as T]]` in the body of a generic function names its `T`.
+            let range = current.get_range();
+            let generics: Vec<_> = facts
+                .signatures
+                .iter()
+                .filter(|sig| sig.closure_syntax.get_range().contains_range(range))
+                .filter_map(|sig| sig.docs.as_ref())
+                .flat_map(|docs| docs.generic_params.iter().cloned())
+                .collect();
+            lower_doc_type(db, file, doc_type, &generics)
+        }
+        None => expr_type_node(db, facts, file, config, current),
+    };
     for frame in frames.iter().rev() {
         match frame {
             ChainFrame::Call(call, prefix) => {

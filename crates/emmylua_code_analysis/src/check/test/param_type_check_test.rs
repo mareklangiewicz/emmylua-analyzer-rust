@@ -531,6 +531,62 @@ mod test {
         }
     }
 
+    /// An inferred return and a module field keep an inline cast, in this file and in another.
+    #[test]
+    fn test_an_inferred_return_keeps_its_inline_cast() {
+        let mut ws = VirtualWorkspace::new();
+        ws.def_file(
+            "cast_lib.lua",
+            r#"
+            local M = { n = 1.5 }
+            ---@return number
+            local function num() return 1.5 end
+            function M.returned() return num() --[[@as integer]] end
+            function M.first() local v = num() --[[@as integer]] return v, 'x' end
+            function M.member() local v = M.n --[[@as integer]] return v end
+            function M.paren() local v = (num() --[[@as integer]]) return v end
+            function M.nullable() return num() --[[@as integer?]] end
+            function M.other() return num() --[[@as string]] end
+            function M.plain() local v = num() return v end
+            -- The cast is on the first value's twin: only the last value of a statement is cast.
+            function M.last_only() return num(), num() --[[@as integer]] end
+            ---@generic T
+            ---@param v T
+            function M.generic(v) return num() --[[@as T]] end
+            M.field = num() --[[@as integer]]
+            return M
+            "#,
+        );
+        for (arg, clean) in [
+            ("lib.returned()", true),
+            ("(lib.first())", true),
+            ("lib.member()", true),
+            ("lib.paren()", true),
+            ("lib.generic(1)", true),
+            ("lib.field", true),
+            // The cast's own type is what is checked, and a value without one keeps its type.
+            ("lib.nullable()", false),
+            ("lib.other()", false),
+            ("lib.plain()", false),
+            ("(lib.last_only())", false),
+            ("lib.generic('x')", false),
+        ] {
+            let source = format!(
+                r#"
+            local lib = require 'cast_lib'
+            ---@param i integer
+            local function int(i) return i end
+            return int({arg})
+            "#
+            );
+            assert_eq!(
+                ws.has_no_diagnostic(DiagnosticCode::ParamTypeMismatch, &source),
+                clean,
+                "{arg}"
+            );
+        }
+    }
+
     #[test]
     fn test_callable_contracts_include_later_named_casts() {
         for (arguments, expected) in [("'ok', 1", 0), ("'ok', 'wrong'", 2)] {

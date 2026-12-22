@@ -95,6 +95,8 @@ pub struct FileFacts {
     pub module_export: ModuleExport,
     /// `---@type` above a `return`, by the return statement: one doc type per returned value.
     return_doc_types: HashMap<LuaSyntaxId, Vec<LuaSyntaxId>>,
+    /// `x --[[@as T]]`, by the expression cast: its doc type.
+    as_casts: HashMap<LuaSyntaxId, LuaSyntaxId>,
     /// Module export visibility (`---@meta no-require` → Hide; export target `---@internal/@public` tags).
     pub module_visibility: ModuleVisibility,
     /// Whether the file contains `---@meta`.
@@ -463,6 +465,11 @@ impl FileFacts {
         self.return_doc_types.get(&return_stat)?.get(slot).copied()
     }
 
+    /// The doc type an inline `--[[@as T]]` gives `expr`.
+    pub fn as_cast(&self, expr: LuaSyntaxId) -> Option<LuaSyntaxId> {
+        self.as_casts.get(&expr).copied()
+    }
+
     /// Declaration whose initializer value has `range` (table-literal identity lookup).
     pub fn decl_by_value_range(&self, range: TextRange) -> Option<&Decl> {
         let index = self.decl_by_value_range.get(&range)?;
@@ -719,6 +726,7 @@ pub struct FactsBuilder {
     signature_doc_map: HashMap<LuaSyntaxId, SignatureDoc>,
     /// Owner statements with any doc comment block (including empty `---` comments).
     doc_comment_owners: HashSet<LuaSyntaxId>,
+    as_casts: HashMap<LuaSyntaxId, LuaSyntaxId>,
     /// Most recent bare `@class/@alias/@enum` name (for `@field` ownership).
     current_class: Option<SemanticId>,
     /// `---@[constructor("init")]`: constructor attributes waiting for the following `---@param`.
@@ -1111,6 +1119,7 @@ impl FactsBuilder {
             doc_readonly_owners: HashSet::new(),
             signature_doc_map: HashMap::new(),
             doc_comment_owners: HashSet::new(),
+            as_casts: HashMap::new(),
             current_class: None,
             pending_constructor: None,
             delayed_definition_owners: HashSet::new(),
@@ -1357,6 +1366,7 @@ impl FactsBuilder {
             signatures: self.signatures,
             module_export: self.module_export,
             return_doc_types,
+            as_casts: self.as_casts,
             module_visibility: self.module_visibility,
             is_meta: self.is_meta,
             version_conds: self.module_version_conds,
@@ -1515,6 +1525,14 @@ impl FactsBuilder {
         self.current_comment_deprecated = owner_type_deprecated;
         for (idx, tag) in tags.iter().enumerate() {
             match tag {
+                LuaDocTag::As(as_tag) => {
+                    if let Some(target) = owner.as_ref().and_then(cast_target)
+                        && let Some(doc_type) = as_tag.get_type()
+                    {
+                        self.as_casts
+                            .insert(target.get_syntax_id(), doc_type.get_syntax_id());
+                    }
+                }
                 LuaDocTag::Namespace(ns_tag) => {
                     // An incomplete `---@namespace <??>` has no name token, so don't clear an already parsed namespace.
                     if let Some(name) = ns_tag.get_name_token() {
@@ -3218,6 +3236,12 @@ fn doc_field_key_name(key: &LuaDocFieldKey) -> SmolStr {
 }
 
 /// Returns the name when the doc type is `Name` (or the base name of a generic instantiation `Foo<T>` → `Foo`).
+/// The expression an inline cast in a comment of `owner` applies to: the owner itself, or a statement's
+/// last value.
+pub(crate) fn cast_target(owner: &LuaAst) -> Option<LuaExpr> {
+    LuaExpr::cast(owner.syntax().clone()).or_else(|| owner.children::<LuaExpr>().last())
+}
+
 fn doc_type_name(doc_type: &LuaDocType) -> Option<SmolStr> {
     match doc_type {
         LuaDocType::Name(name_type) => name_type.get_name_text().map(Into::into),

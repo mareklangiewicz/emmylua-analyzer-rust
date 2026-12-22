@@ -37,7 +37,7 @@ use rowan::TextSize;
 use ExprCastMode::{All, AsOnly};
 
 use crate::semantic_db::def::{Member, MemberSource, MemberUse, SemanticId, Signature};
-use crate::semantic_db::facts::{FileFacts, member_key_from_index_key};
+use crate::semantic_db::facts::{FileFacts, cast_target, member_key_from_index_key};
 use crate::semantic_db::flow::{
     FlowAntecedent, FlowEffect, FlowId, FlowNode, FlowNodeKind, FlowTree, LuaClosureId,
 };
@@ -2408,9 +2408,8 @@ pub(super) fn apply_expr_casts(
 }
 
 fn inline_cast_target(tag: &impl LuaAstNode) -> Option<LuaExpr> {
-    let owner = tag.get_parent::<LuaComment>()?.get_owner()?;
     // Statement comments cast the last value, never its operands or later reads.
-    LuaExpr::cast(owner.syntax().clone()).or_else(|| owner.children::<LuaExpr>().last())
+    cast_target(&tag.get_parent::<LuaComment>()?.get_owner()?)
 }
 
 fn expr_cast_flows(
