@@ -823,8 +823,10 @@ fn test_a_params_member_is_not_decided_by_a_later_write() {
             "{source}"
         );
     }
-    // Controls: a write on the way, a literal's field and a guard before it.
+    // Controls: a write on the way, a literal's field, a guard before it, and arithmetic on operands
+    // unknown at that place (telescope `async_oneshot_finder`: 0 is truthy).
     for source in [
+        "local step = 1000\nreturn function(given, lines)\n  local num = #given\n  return function()\n    for _ in lines do\n      num = num + 1\n      if num % step then print(1) end\n    end\n  end\nend",
         "local function f(o)\n  o.d = 1\n  if o.d then print(1) end\nend\nreturn f",
         "local t = { k = 1 }\nif t.k then print(1) end",
         "---@param q string?\nlocal function f(q)\n  if not q then return end\n  if q then print(q) end\nend\nreturn f",

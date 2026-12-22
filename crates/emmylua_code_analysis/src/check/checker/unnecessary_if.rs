@@ -1,6 +1,6 @@
 //! # unnecessary_if —— if conditions that are always truthy / always falsy
 
-use emmylua_parser::{LuaAstNode, LuaIfStat};
+use emmylua_parser::{BinaryOperator, LuaAstNode, LuaExpr, LuaIfStat};
 
 use crate::semantic_model::SemanticModel;
 use crate::semantic_model::infer::vm::logical_left_nullable_extra;
@@ -34,7 +34,7 @@ impl Checker for UnnecessaryIfChecker {
 fn check_condition(
     context: &mut CheckContext<'_>,
     semantic_model: &SemanticModel<'_>,
-    condition: &emmylua_parser::LuaExpr,
+    condition: &LuaExpr,
 ) {
     let syntax = condition.get_syntax_id();
     // A condition tests truthiness like an `and`/`or` operand: add back the nil an optional
@@ -51,8 +51,11 @@ fn check_condition(
     }
     // The type at this place must agree. Alone neither decides: the first can be a member's later
     // write (#131), the second takes a call before the `if` to leave the member as it was.
-    let place_type =
-        with_nil(semantic_model.type_of_expr_at(syntax, condition.get_range().start()));
+    let place_type = if is_computed_value(condition) {
+        expr_type
+    } else {
+        with_nil(semantic_model.type_of_expr_at(syntax, condition.get_range().start()))
+    };
     if truthy && place_type.is_always_truthy() {
         context.add_diagnostic(
             DiagnosticCode::UnnecessaryIf,
@@ -65,5 +68,29 @@ fn check_condition(
             condition.get_range(),
             t!("Impossible `if` statement: this condition is always falsy"),
         );
+    }
+}
+
+/// Arithmetic and `..` give a number or a string whatever their operands hold (`if n % step then`
+/// is always truthy), so operands unknown at that place prove nothing against it.
+fn is_computed_value(condition: &LuaExpr) -> bool {
+    match condition {
+        LuaExpr::ParenExpr(paren) => paren
+            .get_expr()
+            .is_some_and(|inner| is_computed_value(&inner)),
+        LuaExpr::BinaryExpr(binary) => binary.get_op_token().is_some_and(|op| {
+            matches!(
+                op.get_op(),
+                BinaryOperator::OpAdd
+                    | BinaryOperator::OpSub
+                    | BinaryOperator::OpMul
+                    | BinaryOperator::OpDiv
+                    | BinaryOperator::OpIDiv
+                    | BinaryOperator::OpMod
+                    | BinaryOperator::OpPow
+                    | BinaryOperator::OpConcat
+            )
+        }),
+        _ => false,
     }
 }
