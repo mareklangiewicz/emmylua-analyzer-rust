@@ -13,6 +13,9 @@ start at pinned issue #1. Commands: `gndx emmylua --help`, `gndx builds emmylua 
   not. Each known-deliberate entry names its evidence; an entry without it belongs in an issue:
   - an unconstrained generic is any-like in the checker (`undefined_field.rs` header, 3474c99d);
   - files are checked serially (`emmylua_check/src/lib.rs` "concurrent diagnose calls … not safe", #34).
+  - a type name with no declaration accepts almost no value: `param-type-mismatch` and its siblings report beside
+    `type-not-found` (0.25.1 `type_check/ref_type.rs` has its own message for it, "type `X` not found."; today's
+    `check_ref_type_compact`: "The type definition must exist."). Declare the type.
 - **Coarse and sound beats precise.** Fix at the root with the coarsest rule that is still sound
   (widen by kind, give up to the declared type, `unknown`). Park a fix when it adds a fixpoint or
   re-evaluates bodies, costs > ~5% gate time, or removes ≤ ~3 hits at the price of a new concept.
