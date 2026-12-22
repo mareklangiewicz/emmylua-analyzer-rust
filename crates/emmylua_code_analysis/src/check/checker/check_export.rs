@@ -10,9 +10,10 @@ use crate::DiagnosticCode;
 use crate::semantic_db::def::{ModuleExport, SemanticId};
 use crate::semantic_db::facts::FileFacts;
 use crate::semantic_model::SemanticModel;
-use crate::semantic_model::member::index_signature_for_key;
+use crate::semantic_model::member::{index_signature_for_key, table_may_have_key};
 use crate::{FileId, InFiled, LuaMemberKey, LuaType};
 
+use super::undefined_field::is_undefined_field;
 use super::{CheckContext, Checker};
 use crate::semantic_model::render::humanize_type;
 
@@ -78,11 +79,7 @@ fn check_index_expr(
     let Some(module_facts) = module_model.file_facts() else {
         return;
     };
-    let export_ty = match &module_facts.module_export {
-        ModuleExport::Decl { decl, .. } => module_model.type_of_decl(decl),
-        ModuleExport::Expr { value_syntax } => Some(module_model.type_of_expr(*value_syntax)),
-        ModuleExport::Global { .. } | ModuleExport::None => None,
-    };
+    let export_ty = export_value_type(&module_model, module_facts);
     // A class-bound export (`---@class M` + `local M = {}`) types as the class, but its table is
     // still the export surface: an undeclared write to it is an injection. Its undeclared reads
     // are undefined_field's, which checks the class.
@@ -124,6 +121,10 @@ fn check_index_expr(
         || is_export_decl_member
         || is_declared_class_field(semantic_model, &prefix_ty, &key)
         || admits_by_index_signature(semantic_model, &prefix_ty, &key)
+        || matches!(&export_ty, LuaType::TableConst(table)
+            if table_may_have_key(&module_model, table, &key))
+        // undefined_field reports this read itself.
+        || code == DiagnosticCode::UndefinedField && is_undefined_field(semantic_model, index_expr)
     {
         return;
     }
@@ -188,6 +189,28 @@ fn admits_by_index_signature(
 ) -> bool {
     matches!(prefix_ty, LuaType::Ref(_) | LuaType::Def(_))
         && index_signature_for_key(semantic_model, prefix_ty, key).is_some()
+}
+
+/// The type of the value a module returns.
+fn export_value_type(module_model: &SemanticModel<'_>, facts: &FileFacts) -> Option<LuaType> {
+    match &facts.module_export {
+        ModuleExport::Decl { decl, .. } => module_model.type_of_decl(decl),
+        ModuleExport::Expr { value_syntax } => Some(module_model.type_of_expr(*value_syntax)),
+        ModuleExport::Global { .. } | ModuleExport::None => None,
+    }
+}
+
+/// Whether `prefix` is a required module that returns a plain table, whose reads this checker judges.
+pub(super) fn is_imported_table(semantic_model: &SemanticModel<'_>, prefix: &LuaExpr) -> bool {
+    import_module_file(semantic_model, prefix).is_some_and(|file| {
+        let module_model = semantic_model.model_for(file);
+        module_model.file_facts().is_some_and(|facts| {
+            matches!(
+                export_value_type(&module_model, facts),
+                Some(LuaType::TableConst(_))
+            )
+        })
+    })
 }
 
 /// The table literal a module exports (`return { ... }` / `local M = {}; return M`), whatever type

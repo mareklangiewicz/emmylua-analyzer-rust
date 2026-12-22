@@ -97,6 +97,16 @@ Not covered: `t[k] or d` still has the type `V` alone, without `d`'s.
 `undefined-field` accepts it on `self` alone, so in a table the module returns `C.x` and a misspelt `self.x` are still
 reported. A `---@class` is not involved: its declared fields decide.
 
+## `undefined-field` on a required module (#138)
+
+Two checkers judge `m.x` for `local m = require('mod')`: `undefined_field.rs` by the type of `m`, `check_export.rs` by the
+table the module returns, which it leaves alone when the first one reports. A module's table is known only when its file
+shows every way it gets fields. `semantic_model/member.rs` `table_may_have_key` is the one place that decides it, for both
+checkers and for the VM's `nil` on a missing member: a computed-key write (`FileFacts::computed_keys_of`) opens the keys
+its type admits, an `__index` function or unknown value opens all, an `__index` table adds that table's, and a table
+assigned to the exported local later adds its own. A `---@class` table is not involved: its declared fields decide.
+The same answer holds for `inject-field`. The assignments are not ordered: a value set after the `return` counts too.
+
 ## `redundant-return-value` / `missing-return-value`
 
 1. `check/checker/check_return_count.rs`: for each closure, `return_expectation_of` turns the

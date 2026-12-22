@@ -18,10 +18,13 @@ use crate::semantic_db::def::{
     Decl, DeclKind, ModuleExport, SemanticId, TypeDef, TypeDefKind, TypeVisibility,
 };
 use crate::semantic_model::SemanticModel;
-use crate::semantic_model::member::{attached_global_table_member, instances_set_member};
+use crate::semantic_model::member::{
+    attached_global_table_member, instances_set_member, table_may_have_key,
+};
 use crate::semantic_model::type_check::is_compatible;
 use crate::{FileId, InFiled, LuaMemberKey, LuaType, LuaTypeDeclId};
 
+use super::check_export::is_imported_table;
 use super::{CheckContext, Checker};
 
 pub struct UndefinedFieldChecker;
@@ -316,6 +319,14 @@ fn valid_named_member(
     // Generic parameter (projected as Ref("T") in M0 scenarios): decide using the constraint type.
     let prefix_ty = resolve_generic_param(semantic_model, prefix_ty);
     if is_unconstrained_generic_name(semantic_model, &prefix_ty) {
+        return true;
+    }
+
+    // A required module typed by its local's bare name (`local M = setmetatable({}, mt)`), which no
+    // type declares: the name lists only the fields written to it. check_export has the table.
+    if named_type_def(semantic_model, &prefix_ty).is_none()
+        && is_imported_table(semantic_model, prefix)
+    {
         return true;
     }
 
@@ -666,7 +677,8 @@ fn is_export_surface_missing(
     // The export table's own member surface (`export.aaa()` scenario).
     let export_ty = LuaType::TableConst(table.clone());
     if let Some(key) = static_member_key(semantic_model, index_key) {
-        return semantic_model.member_info(&export_ty, &key).is_none();
+        return semantic_model.member_info(&export_ty, &key).is_none()
+            && !table_may_have_key(semantic_model, table, &key);
     }
     // Dynamic keys are not checked against the export surface.
     false

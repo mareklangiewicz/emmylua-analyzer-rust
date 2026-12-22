@@ -514,6 +514,22 @@ impl FlowTree {
         })
     }
 
+    /// The value of every assignment to `decl`, its declaration's own among them.
+    pub(crate) fn decl_assigned_values<'a>(
+        &'a self,
+        decl: &'a SemanticId,
+    ) -> impl Iterator<Item = LuaSyntaxId> + 'a {
+        self.decl_assignment_flows(decl)
+            .flat_map(|flow| self.get_flow_effects(flow))
+            .filter_map(move |effect| match effect {
+                FlowEffect::AssignDecl {
+                    decl: written,
+                    value_syntax,
+                } if written == decl => Some(*value_syntax),
+                _ => None,
+            })
+    }
+
     pub(crate) fn decl_assignment_flows(
         &self,
         decl: &SemanticId,

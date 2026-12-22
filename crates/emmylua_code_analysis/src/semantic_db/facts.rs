@@ -151,6 +151,8 @@ pub struct FileFacts {
     /// `setmetatable(table, meta)` calls in declaration or member initializers:
     /// `(first-arg range, first-arg syntax, metatable-value syntax)`.
     setmetatable_calls: Vec<(TextRange, LuaSyntaxId, LuaSyntaxId)>,
+    /// `owner[key] = value` writes under a computed key, which make no member: the key expressions.
+    computed_key_writes: HashMap<SemanticId, Vec<LuaSyntaxId>>,
     operator_by_owner_name: HashMap<(SemanticId, SmolStr), usize>,
     field_member_by_type_name: HashMap<(SemanticId, SmolStr), usize>,
 }
@@ -575,6 +577,22 @@ impl FileFacts {
         &self.setmetatable_calls
     }
 
+    /// Key expressions `owner` is given values under in this file, by a write (`owner[k] = v`) or
+    /// in its literal (`{ [k] = v }`).
+    pub fn computed_keys_of<'a>(
+        &'a self,
+        owner: &'a SemanticId,
+    ) -> impl Iterator<Item = LuaSyntaxId> + 'a {
+        let written = self.computed_key_writes.get(owner).into_iter().flatten();
+        let fields = self
+            .members_of_owner(owner)
+            .filter_map(|member| match member.source {
+                MemberSource::TableField { key_expr } => key_expr,
+                _ => None,
+            });
+        written.copied().chain(fields)
+    }
+
     /// Legacy `LuaSignatureId` stores a file position; look the signature up in O(1).
     pub(crate) fn signature_by_position(&self, position: TextSize) -> Option<&Signature> {
         let index = self.signature_by_position.get(&position)?;
@@ -754,6 +772,7 @@ pub struct FactsBuilder {
     annotation_errors: Vec<AnnotationError>,
     /// `setmetatable(table, meta)` calls in declaration or member initializers.
     setmetatable_calls: Vec<(TextRange, LuaSyntaxId, LuaSyntaxId)>,
+    computed_key_writes: HashMap<SemanticId, Vec<LuaSyntaxId>>,
 }
 
 /// Module return flow (collects only the first reachable `return expr`, for module export).
@@ -1133,6 +1152,7 @@ impl FactsBuilder {
             module_version_conds: Vec::new(),
             annotation_errors: Vec::new(),
             setmetatable_calls: Vec::new(),
+            computed_key_writes: HashMap::new(),
         }
     }
 
@@ -1377,6 +1397,7 @@ impl FactsBuilder {
             file_diagnostic_enabled: self.file_diagnostic_enabled,
             annotation_errors: self.annotation_errors,
             setmetatable_calls: self.setmetatable_calls,
+            computed_key_writes: self.computed_key_writes,
             unconstrained_generic_names,
             generic_param_constraints_by_name,
             name_use_by_start,
@@ -2382,6 +2403,18 @@ impl FactsBuilder {
         let use_index = self.collect_member_use(index_expr);
         let member_use = &self.member_uses[use_index];
         if member_use.key.is_none() {
+            // `t[k] = nil` gives `t` nothing.
+            if let Some(key_expr) = member_use.key_expr
+                && value_syntax.is_none_or(|value| !is_nil_literal(index_expr, value))
+                && let Some(prefix) = index_expr.get_prefix_expr()
+                && let Some((owner, _, true)) =
+                    self.resolve_member_owner_id(prefix, &mut Vec::new())
+            {
+                self.computed_key_writes
+                    .entry(owner)
+                    .or_default()
+                    .push(key_expr);
+            }
             return;
         }
         let member_key = member_use.key.clone();
@@ -3185,6 +3218,17 @@ pub(crate) fn member_key_from_index_key(key: &LuaIndexKey) -> Option<LuaMemberKe
         LuaIndexKey::Idx(idx) => Some(LuaMemberKey::Integer(*idx as i64)),
         LuaIndexKey::Expr(_) => None,
     }
+}
+
+/// Whether `value`, assigned in the statement of `target`, is the literal `nil`.
+fn is_nil_literal(target: &LuaIndexExpr, value: LuaSyntaxId) -> bool {
+    target.get_parent::<LuaAssignStat>().is_some_and(|assign| {
+        assign.get_var_and_expr_list().1.iter().any(|expr| {
+            expr.get_syntax_id() == value
+                && matches!(expr, LuaExpr::LiteralExpr(literal)
+                        if matches!(literal.get_literal(), Some(LuaLiteralToken::Nil(_))))
+        })
+    })
 }
 
 /// Member-key token range (for goto-def), falling back to the whole index expression range.

@@ -6,7 +6,9 @@ use emmylua_parser::{
 };
 use hashbrown::{HashMap, HashSet};
 
-use crate::semantic_db::def::{DeclKind, MemberRef, SemanticId, TypeDef, TypeDefKind};
+use crate::semantic_db::def::{
+    DeclKind, MemberRef, ModuleExport, SemanticId, TypeDef, TypeDefKind,
+};
 use crate::semantic_model::infer::unify::{self, TplBindings};
 use crate::semantic_model::infer::{InferGuard, InferResult};
 use crate::semantic_model::type_eval::{substitute_named_refs, with_expanded_alias};
@@ -779,6 +781,139 @@ pub(crate) fn instances_set_member(model: &SemanticModel, ty: &LuaType, name: &s
                     .member_info(&metatable, &index_key)
                     .is_some_and(|index| index.typ == *ty)
         })
+}
+
+/// Whether `table`, which has no recorded member `key`, may have one all the same, because its file
+/// shows a way it gets fields that makes no member of it (#138):
+/// - a value under a computed key that may be `key`;
+/// - a metatable whose `__index` may give `key`;
+/// - another table assigned to the local the module exports, when `table` is that local's first value.
+///
+/// A class table's fields are the declared ones, so none of this applies to it.
+pub(crate) fn table_may_have_key(
+    model: &SemanticModel,
+    table: &InFiled<rowan::TextRange>,
+    key: &LuaMemberKey,
+) -> bool {
+    table_may_have_key_inner(model, table, key, &mut Vec::new())
+}
+
+fn table_may_have_key_inner(
+    model: &SemanticModel,
+    table: &InFiled<rowan::TextRange>,
+    key: &LuaMemberKey,
+    visited: &mut Vec<InFiled<rowan::TextRange>>,
+) -> bool {
+    if model.file_id() != table.file_id {
+        return table_may_have_key_inner(&model.model_for(table.file_id), table, key, visited);
+    }
+    if visited.contains(table) {
+        return false;
+    }
+    visited.push(table.clone());
+    let Some(facts) = model.file_facts() else {
+        return false;
+    };
+    if table_const_class_type(model, table).is_some() {
+        return false;
+    }
+    if table_owners(model, table)
+        .iter()
+        .flat_map(|owner| facts.computed_keys_of(owner))
+        .any(|computed| computed_key_may_be(&model.type_of_expr(computed), key))
+    {
+        return true;
+    }
+    if let Some(metatable) = metatable_type(model, None, Some(table)) {
+        let index_key = LuaMemberKey::Name(SmolStr::new("__index"));
+        let may_have = match model.member_info(&metatable, &index_key) {
+            Some(index) => value_may_have_key(model, &index.typ, key, visited),
+            None => value_may_have_key(model, &metatable, &index_key, visited),
+        };
+        if may_have {
+            return true;
+        }
+    }
+    let ModuleExport::Decl { decl, .. } = &facts.module_export else {
+        return false;
+    };
+    let Some(first) = facts
+        .decl_by_id(decl)
+        .and_then(|decl| decl.value_expr_syntax)
+    else {
+        return false;
+    };
+    if first.get_range() != table.value {
+        return false;
+    }
+    model.flow_tree().is_some_and(|tree| {
+        tree.decl_assigned_values(decl)
+            .filter(|value| *value != first)
+            .any(|value| value_may_have_key(model, &model.type_of_expr(value), key, visited))
+    })
+}
+
+/// Whether a value of type `ty` may have a field `key`: a type that lists its fields has the ones it
+/// lists, and one that does not may have any.
+fn value_may_have_key(
+    model: &SemanticModel,
+    ty: &LuaType,
+    key: &LuaMemberKey,
+    visited: &mut Vec<InFiled<rowan::TextRange>>,
+) -> bool {
+    match ty {
+        LuaType::Nil => false,
+        LuaType::Union(union) => union
+            .into_vec()
+            .iter()
+            .any(|ty| value_may_have_key(model, ty, key, visited)),
+        LuaType::TableConst(table) => {
+            model.member_info(ty, key).is_some()
+                || table_may_have_key_inner(model, table, key, visited)
+        }
+        LuaType::Object(_) => {
+            model.member_info(ty, key).is_some()
+                || index_signature_for_key(model, ty, key).is_some()
+        }
+        LuaType::Ref(id) | LuaType::Def(id)
+            if model
+                .type_def_of(id)
+                .is_some_and(|def| def.kind == TypeDefKind::Class) =>
+        {
+            model.member_info(ty, key).is_some()
+                || index_signature_for_key(model, ty, key).is_some()
+        }
+        _ => true,
+    }
+}
+
+/// Whether a computed key of type `ty` may be `key`.
+fn computed_key_may_be(ty: &LuaType, key: &LuaMemberKey) -> bool {
+    match ty {
+        LuaType::Union(union) => union
+            .into_vec()
+            .iter()
+            .any(|ty| computed_key_may_be(ty, key)),
+        LuaType::StringConst(name) | LuaType::DocStringConst(name) => {
+            matches!(key, LuaMemberKey::Name(key) if key == name.as_ref())
+        }
+        LuaType::IntegerConst(i) | LuaType::DocIntegerConst(i) => {
+            matches!(key, LuaMemberKey::Integer(key) if key == i)
+        }
+        LuaType::String => matches!(key, LuaMemberKey::Name(_)),
+        LuaType::Integer | LuaType::Number | LuaType::FloatConst(_) => {
+            matches!(key, LuaMemberKey::Integer(_))
+        }
+        LuaType::Nil
+        | LuaType::Boolean
+        | LuaType::BooleanConst(_)
+        | LuaType::DocBooleanConst(_)
+        | LuaType::TableConst(_)
+        | LuaType::Array(_)
+        | LuaType::Function
+        | LuaType::DocFunction(_) => false,
+        _ => true,
+    }
 }
 
 /// If a table literal is the runtime class table for a `---@class Foo` annotation, returns that class's Ref/Def;
