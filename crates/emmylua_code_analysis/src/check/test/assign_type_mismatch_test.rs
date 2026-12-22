@@ -1,8 +1,8 @@
 #[cfg(test)]
 mod tests {
     use crate::check::test::{
-        assert_clean_cases, check_source, check_source_with_emmyrc, count_by_code,
-        messages_by_code, texts_by_code,
+        assert_clean_cases, check_source, check_source_with_emmyrc, check_source_with_std,
+        count_by_code, messages_by_code, texts_by_code,
     };
     use crate::{DiagnosticCode, Emmyrc, LuaMemberKey, LuaType, VirtualWorkspace};
     use tokio_util::sync::CancellationToken;
@@ -5023,6 +5023,100 @@ return t
     /// `integer? - 1` is `integer`: a nil operand raises, so a result is always an integer.
     /// The nil is `need-check-nil`'s to report. Read as `number`, it failed
     /// `string.sub(s, i, f.e - 1)` (neotest `xml/parser.lua`).
+    /// After `l = v`, `l[1]` is an element of what `l` holds, not what a later `l[1] = …` writes.
+    #[test]
+    fn test_a_read_after_its_owner_is_replaced_ignores_a_later_write() {
+        for (body, found) in [
+            (
+                "l = u; local s = l[1] ---@type boolean\nl[1] = 'x'",
+                "integer?",
+            ),
+            (
+                "l = m; local s = l[1] ---@type boolean\nl[1] = 'x'",
+                "integer?",
+            ),
+            // An earlier write went with the old list.
+            (
+                "l[1] = 5; l = m; local s = l[1] ---@type boolean",
+                "integer?",
+            ),
+            // The controls: no later write, and a write after the new list is read back.
+            ("l = u; local s = l[1] ---@type boolean", "integer?"),
+            ("l = m; l[1] = 5; local s = l[1] ---@type boolean", "5"),
+            // A guard after the replacement still narrows.
+            (
+                "l = m; if l[1] then local s = l[1] ---@type boolean\nend l[1] = 5",
+                "integer",
+            ),
+        ] {
+            let source = format!(
+                r#"
+            ---@param l integer[]
+            ---@param m integer[]
+            ---@param u unknown
+            local function f(l, m, u)
+                {body}
+            end
+            return f
+            "#
+            );
+            let diagnostics = check_source(&source);
+            let message = diagnostics
+                .iter()
+                .filter(|d| d.code == DiagnosticCode::AssignTypeMismatch)
+                .map(|d| d.message.to_string())
+                .find(|message| message.contains("expected `boolean`"))
+                .unwrap_or_default();
+            assert!(
+                message.contains(&format!("found `{found}`")),
+                "{body}: {message}"
+            );
+        }
+        // Nor does a field the type does not declare: a guard on it is no `always true`, whatever the
+        // guarded write puts there.
+        for (body, always) in [
+            ("t = u; if t.e then t.e = t.e + 1 end", 0),
+            ("t = u; if t.d then t.d = t.d + 1 end", 0),
+            ("local x = u.a; x = u.b; if x.e then x.e = x.e + 1 end", 0),
+            (
+                "for _, x in ipairs(u) do x = u.b; if x.e then x.e = x.e + 1 end end",
+                0,
+            ),
+            // The controls: written after the replacement, and declared never nil.
+            ("t = u; t.e = {}; if t.e then t.e = nil end", 1),
+            ("t = u; if t.s then t.s = {} end", 1),
+        ] {
+            let source = format!(
+                r#"
+            ---@param t {{ d?: integer, s: table }}
+            ---@param u unknown
+            local function f(t, u)
+                {body}
+            end
+            return f
+            "#
+            );
+            let diagnostics = check_source_with_std(&source);
+            let count = count_by_code(&diagnostics, DiagnosticCode::UnnecessaryIf);
+            assert_eq!(count, always, "{body}");
+        }
+        // The right side of the write itself is such a read.
+        let diagnostics = check_source_with_std(
+            r#"
+            ---@param l integer[]
+            ---@param b integer
+            ---@param u unknown
+            local function f(l, b, u)
+                l = u
+                l[1] = math.max(l[1], b)
+            end
+            return f
+            "#,
+        );
+        let count = count_by_code(&diagnostics, DiagnosticCode::AssignTypeMismatch);
+        assert_eq!(count, 0, "{diagnostics:?}");
+    }
+
     #[test]
     fn test_arithmetic_on_an_alias_reads_its_target() {
         for (expr, clean) in [

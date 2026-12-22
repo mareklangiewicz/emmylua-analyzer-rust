@@ -789,7 +789,9 @@ fn member_entry_type(
         SemanticId::Member(key) => key.file_id,
         _ => model.file_id(),
     };
-    if is_undeclared_param_member(model, member, access) {
+    if is_undeclared_member(model, member, access, |kind| {
+        matches!(kind, DeclKind::Param)
+    }) {
         // Not `Unknown`: a local initialized by the read would take that for "not inferred" and
         // fall back to its index-time type, the later write's value.
         return Some(LuaType::Any);
@@ -812,13 +814,15 @@ fn member_entry_type(
     flow_member_value_type(model, member)
 }
 
-/// Whether `member` was written through a param whose type does not declare it. The caller made
-/// that table, so what the member holds before the write is not known here. `access` is the read;
-/// an assignment target has none, and is asked about through the member's own write.
-fn is_undeclared_param_member(
+/// Whether `member` was written through a variable of a kind `of` accepts, whose type does not
+/// declare it. Where that table was made elsewhere (a param's by the caller, a replaced owner's
+/// before the assignment), what the member holds before the write is not known here. `access` is
+/// the read; an assignment target has none, and is asked about through the member's own write.
+fn is_undeclared_member(
     model: &SemanticModel,
     member: &SemanticId,
     access: Option<&LuaIndexExpr>,
+    of: impl Fn(&DeclKind) -> bool,
 ) -> bool {
     let SemanticId::Member(id) = member else {
         return false;
@@ -829,7 +833,7 @@ fn is_undeclared_param_member(
     let Some(def) = facts.member_by_id(member).filter(|def| {
         facts
             .decl_by_id(&def.owner)
-            .is_some_and(|decl| matches!(decl.kind, DeclKind::Param))
+            .is_some_and(|decl| of(&decl.kind))
     }) else {
         return false;
     };
@@ -2659,18 +2663,24 @@ fn member_write_match(
     MemberWrite::Unrelated
 }
 
-/// The member's type right after `write` at `at`: a replaced owner's field, else the member's own
-/// value type.
+/// The member's type right after `write` at `at`: a replaced owner's field, else what the member
+/// holds with none of its writes run (they went to the old owner, or come later): `any` for a field
+/// the owner's type does not declare. After a write through a dynamic key, the member's own value
+/// type.
 fn invalidated_member_type(
     model: &SemanticModel,
     member: &SemanticId,
+    access: Option<&LuaIndexExpr>,
     write: MemberWrite,
     at: FlowId,
 ) -> Option<LuaType> {
-    if let MemberWrite::ReplacesOwner { owner, keys } = write
-        && let Some(ty) = replaced_owner_member_type(model, &owner, &keys, at)
-    {
-        return Some(ty);
+    if let MemberWrite::ReplacesOwner { owner, keys } = write {
+        return replaced_owner_member_type(model, &owner, &keys, at).or_else(|| {
+            if is_undeclared_member(model, member, access, |_| true) {
+                return Some(LuaType::Any);
+            }
+            member_entry_type(model, member, access)
+        });
     }
     flow_member_value_type(model, member)
 }
@@ -3864,7 +3874,7 @@ fn trace_member_assignment(
                 // earlier guards, but preserves guards after this assignment.
                 write @ (MemberWrite::Invalidates | MemberWrite::ReplacesOwner { .. }) => {
                     return Ok(ControlFlow::Break(
-                        invalidated_member_type(model, member, write, node.id)
+                        invalidated_member_type(model, member, access, write, node.id)
                             .map(|ty| finalize(model, ty, path)),
                     ));
                 }
@@ -3915,7 +3925,7 @@ fn trace_member_assignment(
         MemberWrite::Invalidates | MemberWrite::ReplacesOwner { .. }
     ) {
         return Ok(ControlFlow::Break(
-            invalidated_member_type(model, member, write, node.id)
+            invalidated_member_type(model, member, access, write, node.id)
                 .map(|ty| finalize(model, ty, path)),
         ));
     }

@@ -74,8 +74,9 @@ From the read's flow node, walk antecedents:
 
 - `Assignment` with an `Exact` write: the result is the written value (with a declared field
   annotation: widened when it fits, else the annotation), finalized with the path's **casts
-  only**: guards met before the write are dropped. `Invalidates`/`ReplacesOwner`:
-  the owner's new field or the member's value type.
+  only**: guards met before the write are dropped. `ReplacesOwner`: the owner's new field, else the
+  entry type (`any` for a field the owner's type does not declare), never the member's own value: its
+  write went to the old owner or comes later. `Invalidates`: the member's value type.
 - `TrueCondition`/`FalseCondition`: unless `path.ignore_guards` (an assign-target query), push the
   `Narrowing` from `narrow_member_condition` onto `PathState.narrowings`.
 - `TagCast`: push a `CastOp` with the narrowing count when met. A cast of the read's owner
