@@ -2167,7 +2167,7 @@ fn member_call_returns_never(model: &SemanticModel, call: &emmylua_parser::LuaCa
         let table = decl.value_expr_syntax?;
         if !matches!(decl.kind, DeclKind::Local { .. })
             || !LuaTableExpr::can_cast(table.get_kind())
-            || is_rewritten(model.flow_tree()?, &owner, table)
+            || model.flow_tree()?.is_decl_rewritten(&owner, table)
         {
             return None;
         }
@@ -2177,12 +2177,7 @@ fn member_call_returns_never(model: &SemanticModel, call: &emmylua_parser::LuaCa
             return None;
         }
         let signature = facts.signature_by_closure(value)?;
-        if !signature.declares_returns()
-            || signature
-                .docs
-                .as_ref()
-                .is_some_and(|docs| !docs.overloads.is_empty())
-        {
+        if !signature.declares_returns() || signature.has_overloads() {
             return None;
         }
         let shell = model.analysis().signature_return(model.file_id(), value)?;
@@ -5501,12 +5496,12 @@ fn is_never_taken(model: &SemanticModel, tree: &FlowTree, branch: FlowId) -> boo
         Some(FlowNodeKind::CallExprStat(call)) => return call_stat_returns_never(model, call),
         _ => return false,
     };
-    let Some((LuaExpr::LiteralExpr(literal), branch_is_true)) =
+    let Some((literal @ LuaExpr::LiteralExpr(_), branch_is_true)) =
         flow_condition_expr(model, cond).and_then(|cond| normalize_condition(cond, branch_is_true))
     else {
         return false;
     };
-    condition_branch_unreachable(model, &LuaExpr::LiteralExpr(literal), branch_is_true)
+    condition_branch_unreachable(model, &literal, branch_is_true)
 }
 
 fn is_name_of_decl(model: &SemanticModel, decl: &SemanticId, expr: &LuaExpr) -> bool {
@@ -5546,16 +5541,6 @@ fn shrinks_list(
         }
     }
     found
-}
-
-/// Whether anything in the file but its declaration gives local `owner` another value than
-/// `original`: an assignment, or a `function owner()` statement.
-pub(super) fn is_rewritten(
-    tree: &FlowTree,
-    owner: &SemanticId,
-    original: emmylua_parser::LuaSyntaxId,
-) -> bool {
-    tree.is_decl_rewritten(owner, original)
 }
 
 /// Get a local variable's initializer expression (one level only, does not follow alias chains).

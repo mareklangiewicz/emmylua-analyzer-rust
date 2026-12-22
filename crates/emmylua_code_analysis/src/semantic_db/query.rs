@@ -3080,7 +3080,7 @@ fn closure_falls_through(
 
 /// Whether calling the local function `owner` of `file` never comes back, by its body: it has no
 /// `return` and cannot reach its end (`local function fail(m) error(m) end`, or a call of such a
-/// function), #132. Only for a local that nothing reassigns and that declares no results or overloads.
+/// function), #132. Only for a `body_typed_local_closure`.
 pub(crate) fn local_never_returns(
     db: &SemanticDatabase,
     file: FileId,
@@ -3089,39 +3089,40 @@ pub(crate) fn local_never_returns(
 ) -> bool {
     // A helper of a helper; deeper chains (and recursion) end here, as "may return".
     const MAX_DEPTH: usize = 2;
-    let body = || {
-        let SemanticId::Decl(key) = owner else {
-            return None;
-        };
-        if depth >= MAX_DEPTH || key.file_id != file {
-            return None;
-        }
-        let facts = db.file_facts_of(file)?;
-        let decl = facts.decl_by_id(owner)?;
-        let value = decl.value_expr_syntax?;
-        let signature = facts.signature_by_closure(value)?;
-        let has_overloads = signature
-            .docs
-            .as_ref()
-            .is_some_and(|docs| !docs.overloads.is_empty());
-        if !matches!(decl.kind, DeclKind::Local { .. })
-            || signature.declares_returns()
-            || has_overloads
-            || db.flow_tree_of(file)?.is_decl_rewritten(owner, value)
-        {
-            return None;
-        }
-        let root = db.syntax_tree_of(file)?.get_red_root();
-        LuaClosureExpr::cast(value.to_node_from_root(&root)?)
-    };
-    body().is_some_and(|closure| {
-        let returns = closure.descendants::<LuaReturnStat>().any(|stat| {
-            stat.ancestors::<LuaClosureExpr>()
-                .next()
-                .is_some_and(|own| own == closure)
-        });
-        !returns && !closure_falls_through(db, file, &closure, depth + 1)
-    })
+    depth < MAX_DEPTH
+        && body_typed_local_closure(db, file, owner).is_some_and(|closure| {
+            let returns = closure.descendants::<LuaReturnStat>().any(|stat| {
+                stat.ancestors::<LuaClosureExpr>()
+                    .next()
+                    .is_some_and(|own| own == closure)
+            });
+            !returns && !closure_falls_through(db, file, &closure, depth + 1)
+        })
+}
+
+/// The closure of `owner`, a local of `file` that nothing reassigns and whose docs declare no
+/// results or overloads: only its body says what a call of it gives.
+pub(crate) fn body_typed_local_closure(
+    db: &SemanticDatabase,
+    file: FileId,
+    owner: &SemanticId,
+) -> Option<LuaClosureExpr> {
+    if !matches!(owner, SemanticId::Decl(key) if key.file_id == file) {
+        return None;
+    }
+    let facts = db.file_facts_of(file)?;
+    let decl = facts.decl_by_id(owner)?;
+    let value = decl.value_expr_syntax?;
+    let signature = facts.signature_by_closure(value)?;
+    if !matches!(decl.kind, DeclKind::Local { .. })
+        || signature.declares_returns()
+        || signature.has_overloads()
+        || db.flow_tree_of(file)?.is_decl_rewritten(owner, value)
+    {
+        return None;
+    }
+    let root = db.syntax_tree_of(file)?.get_red_root();
+    LuaClosureExpr::cast(value.to_node_from_root(&root)?)
 }
 
 /// When a member implementation function (`function Test.e()`) has no `---@return`, use the return type

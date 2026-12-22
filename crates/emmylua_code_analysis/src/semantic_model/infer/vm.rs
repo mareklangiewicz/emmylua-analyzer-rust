@@ -4544,10 +4544,9 @@ fn is_or_default(model: &SemanticModel, table: &InFiled<rowan::TextRange>) -> bo
         .and_then(|tree| {
             tree.get_red_root()
                 .covering_element(table.value)
-                .ancestors()
-                .find_map(LuaTableExpr::cast)
+                .into_node()
         })
-        .filter(|literal| literal.get_range() == table.value)
+        .and_then(LuaTableExpr::cast)
         .and_then(|literal| literal.get_parent::<emmylua_parser::LuaBinaryExpr>())
         .is_some_and(|binary| {
             binary

@@ -44,6 +44,13 @@ impl Signature {
             .is_some_and(|docs| !docs.returns.is_empty() || !docs.return_overloads.is_empty())
     }
 
+    /// Whether the docs declare `---@overload`s.
+    pub fn has_overloads(&self) -> bool {
+        self.docs
+            .as_ref()
+            .is_some_and(|docs| !docs.overloads.is_empty())
+    }
+
     /// The `---@param` type of the `index`-th parameter, when its docs name it.
     pub fn param_doc_syntax(&self, index: usize) -> Option<LuaSyntaxId> {
         let name = self.param_names.get(index)?;

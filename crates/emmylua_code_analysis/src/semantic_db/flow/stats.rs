@@ -40,17 +40,16 @@ pub(super) fn shrunk_lists(
 ) -> Vec<(LuaSyntaxId, bool)> {
     let mut lists = Vec::new();
     for expr in exprs {
-        let calls = std::iter::once(expr.syntax().clone())
-            .chain(expr.syntax().descendants().skip(1))
-            .filter_map(LuaCallExpr::cast);
-        for call in calls {
+        for call in expr.descendants::<LuaCallExpr>() {
+            if !is_table_remove(binder, &call) {
+                continue;
+            }
             let in_closure = call
                 .syntax()
                 .ancestors()
                 .take_while(|node| node != expr.syntax())
                 .any(|node| LuaClosureExpr::cast(node).is_some());
             if !in_closure
-                && is_table_remove(binder, &call)
                 && let Some(list) = call.get_args_list().and_then(|args| args.get_args().next())
             {
                 lists.push((list.get_syntax_id(), false));

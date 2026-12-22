@@ -1,14 +1,14 @@
 //! Ordered Lua results. Each alternative keeps its fixed values and repeating tail.
 
-use emmylua_parser::{
-    LuaAstNode, LuaClosureExpr, LuaExpr, LuaLiteralToken, LuaReturnStat, LuaSyntaxId,
-};
+use emmylua_parser::{LuaAstNode, LuaExpr, LuaLiteralToken, LuaSyntaxId};
 
-use crate::{DeclKind, LuaType, SemanticId, VariadicType};
+use crate::{
+    LuaType, VariadicType, check::checker::own_return_stats,
+    semantic_db::query::body_typed_local_closure,
+};
 
 use super::{
     SemanticModel,
-    flow::is_rewritten,
     type_eval::{expand_alias_head, with_expanded_alias},
 };
 
@@ -23,16 +23,8 @@ pub(crate) fn can_expand_results(expr: &LuaExpr) -> bool {
 /// (the callee is `any`, a bare `function`, from an unresolved module). The call's own type
 /// cannot tell, since `fun(): any` gives `any` too, and exactly one. A local function of this
 /// file with no declared returns that returns such a call is no answer either (#125).
-pub(crate) fn result_count_unknown(
-    model: &SemanticModel<'_>,
-    expr: &LuaExpr,
-    ty: &LuaType,
-) -> bool {
-    count_unknown(model, expr, ty, &mut Vec::new())
-}
-
-/// `result_count_unknown`, with the closures being followed, so a recursive one ends.
-fn count_unknown(
+/// `seen`: the closures being followed, so a recursive one ends.
+fn result_count_unknown(
     model: &SemanticModel<'_>,
     expr: &LuaExpr,
     ty: &LuaType,
@@ -63,57 +55,25 @@ fn forwards_unknown_count(
     let Some(owner) = model.resolve_name(name.get_position()) else {
         return false;
     };
-    if !matches!(&owner, SemanticId::Decl(key) if key.file_id == model.file_id()) {
-        return false;
-    }
-    let Some(facts) = model.file_facts() else {
-        return false;
-    };
-    let Some(decl) = facts.decl_by_id(&owner) else {
-        return false;
-    };
-    let (DeclKind::Local { .. }, Some(value), None, None) = (
-        &decl.kind,
-        decl.value_expr_syntax,
-        decl.doc_type_syntax,
-        decl.multi_return_index,
-    ) else {
-        return false;
-    };
-    if seen.contains(&value)
-        || facts.signature_by_closure(value).is_none_or(|signature| {
-            signature.declares_returns()
-                || signature
-                    .docs
-                    .as_ref()
-                    .is_some_and(|docs| !docs.overloads.is_empty())
-        })
-    {
-        return false;
-    }
-    if model
-        .flow_tree()
-        .is_none_or(|tree| is_rewritten(tree, &owner, value))
-    {
-        return false;
-    }
-    let Some(root) = model.syntax_tree().map(|tree| tree.get_red_root()) else {
-        return false;
-    };
-    let Some(closure) = value
-        .to_node_from_root(&root)
-        .and_then(LuaClosureExpr::cast)
+    let Some(value) = model
+        .file_facts()
+        .and_then(|facts| facts.decl_by_id(&owner))
+        .filter(|decl| decl.doc_type_syntax.is_none() && decl.multi_return_index.is_none())
+        .and_then(|decl| decl.value_expr_syntax)
+        .filter(|value| !seen.contains(value))
     else {
         return false;
     };
+    let Some(closure) = body_typed_local_closure(model.db(), model.file_id(), &owner) else {
+        return false;
+    };
     seen.push(value);
-    closure
-        .descendants::<LuaReturnStat>()
-        .filter(|ret| ret.ancestors::<LuaClosureExpr>().next().as_ref() == Some(&closure))
+    own_return_stats(&closure)
+        .iter()
         .filter_map(|ret| ret.get_expr_list().last())
         .any(|last| {
             let ty = model.type_of_expr(last.get_syntax_id());
-            count_unknown(model, &last, &ty, seen)
+            result_count_unknown(model, &last, &ty, seen)
         })
 }
 
@@ -142,7 +102,7 @@ impl ResultPack {
     pub(crate) fn from_expr(model: &SemanticModel<'_>, expr: &LuaExpr) -> Self {
         let ty = model.type_of_expr_at(expr.get_syntax_id(), expr.get_range().start());
         let resolve_aliases = matches!(expr, LuaExpr::CallExpr(_));
-        if result_count_unknown(model, expr, &ty) {
+        if result_count_unknown(model, expr, &ty, &mut Vec::new()) {
             if matches!(ty, LuaType::Unknown | LuaType::Any) {
                 return Self {
                     rows: vec![ResultRow {
