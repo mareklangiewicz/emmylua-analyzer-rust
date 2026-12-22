@@ -87,7 +87,8 @@ same verdict as a local run:
    built, else `--ci`); `probe`, `reduce`; `gndx emmylua fmt` formats.
 2. Commit: only a commit installs (`*.md` may stay uncommitted). `ci`, `judge` and `test --ci` also take
    uncommitted code, as a snapshot commit. A commit that makes a
-   diagnostic report less gets the Correctness stage of `myreview` now, before its first judge: on 2026-12-21 the
+   diagnostic report less gets a correctness review now, before its first judge: read
+   `~/.claude/skills/myreview/stages/correctness.md` and follow it (the skill itself only Marek can invoke): on 2026-12-21 the
    review changed all four such commits, and each judge started beside it was thrown away. Each shape it must still
    report goes into neospector's `data/emmylua-corpus/must-report/` as a `--> code: message` line, which the judge
    checks; `gndx emmylua laws` checks them against the installed build in a second.
