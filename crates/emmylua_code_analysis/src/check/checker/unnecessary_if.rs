@@ -36,19 +36,30 @@ fn check_condition(
     semantic_model: &SemanticModel<'_>,
     condition: &emmylua_parser::LuaExpr,
 ) {
-    let mut expr_type = semantic_model.type_of_expr(condition.get_syntax_id());
+    let syntax = condition.get_syntax_id();
     // A condition tests truthiness like an `and`/`or` operand: add back the nil an optional
     // function/class field's projection omits.
-    if let Some(nil) = logical_left_nullable_extra(semantic_model, condition.get_syntax_id()) {
-        expr_type = LuaType::from_vec(vec![expr_type, nil]);
+    let nil = logical_left_nullable_extra(semantic_model, syntax);
+    let with_nil = |ty: LuaType| match &nil {
+        Some(nil) => LuaType::from_vec(vec![ty, nil.clone()]),
+        None => ty,
+    };
+    let expr_type = with_nil(semantic_model.type_of_expr(syntax));
+    let truthy = expr_type.is_always_truthy();
+    if !truthy && !expr_type.is_always_falsy() {
+        return;
     }
-    if expr_type.is_always_truthy() {
+    // The type at this place must agree. Alone neither decides: the first can be a member's later
+    // write (#131), the second takes a call before the `if` to leave the member as it was.
+    let place_type =
+        with_nil(semantic_model.type_of_expr_at(syntax, condition.get_range().start()));
+    if truthy && place_type.is_always_truthy() {
         context.add_diagnostic(
             DiagnosticCode::UnnecessaryIf,
             condition.get_range(),
             t!("Unnecessary `if` statement: this condition is always truthy"),
         );
-    } else if expr_type.is_always_falsy() {
+    } else if !truthy && place_type.is_always_falsy() {
         context.add_diagnostic(
             DiagnosticCode::UnnecessaryIf,
             condition.get_range(),

@@ -808,6 +808,34 @@ fn test_nil_write_does_not_type_a_member() {
     ));
 }
 
+/// The condition is read at its place: a write inside or after the `if` does not decide it (#131).
+#[test]
+fn test_a_params_member_is_not_decided_by_a_later_write() {
+    use crate::{DiagnosticCode, VirtualWorkspace};
+    let mut ws = VirtualWorkspace::new_with_init_std_lib();
+    for source in [
+        "local function f(o)\n  if o.d then o.d = 1 end\nend\nreturn f",
+        "local function f(o)\n  if not o.d then o.d = 1 end\nend\nreturn f",
+        "local function f(self)\n  if self.a.d then self.a.d = function() end end\nend\nreturn f",
+    ] {
+        assert!(
+            ws.has_no_diagnostic(DiagnosticCode::UnnecessaryIf, source),
+            "{source}"
+        );
+    }
+    // Controls: a write on the way, a literal's field and a guard before it.
+    for source in [
+        "local function f(o)\n  o.d = 1\n  if o.d then print(1) end\nend\nreturn f",
+        "local t = { k = 1 }\nif t.k then print(1) end",
+        "---@param q string?\nlocal function f(q)\n  if not q then return end\n  if q then print(q) end\nend\nreturn f",
+    ] {
+        assert!(
+            !ws.has_no_diagnostic(DiagnosticCode::UnnecessaryIf, source),
+            "{source}"
+        );
+    }
+}
+
 /// A negative integer in a doc type (`-1`, a unary minus over a literal) is that literal. It lowered
 /// to unknown, which a union then dropped: `---@param dir 1|-1` read `1`, so `if dir > 0` was "always
 /// truthy" (neospector `table_goto_col`), and a bare `-1` read unknown, so `d > 0` passed unseen.
