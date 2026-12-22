@@ -5630,6 +5630,75 @@ _ = a[2]
     }
 
     #[test]
+    fn test_a_params_member_is_any_before_its_first_write() {
+        // The caller's table may or may not have `m`: the later write says nothing about it (#131).
+        for (params, read, write) in [
+            ("o", "o.m", "o.m = function() return got and got() end"),
+            ("o", "o.m", "o.m = 1"),
+            ("o", "o.m", "o.m = {}"),
+            ("self", "self.args.m", "self.args.m = function() end"),
+        ] {
+            let mut ws = VirtualWorkspace::new();
+            let source = format!(
+                r#"
+                local function wrap({params})
+                    local got = {read}
+                    Before = got
+                    if got then {write} end
+                end
+                return wrap
+                "#
+            );
+            assert!(
+                ws.has_no_diagnostic(DiagnosticCode::UnnecessaryIf, &source),
+                "{write}"
+            );
+            ws.def(&source);
+            let before = ws.expr_ty("Before");
+            assert_eq!(ws.humanize_type(before), "any", "{write}");
+        }
+        // An assignment's target is that member too: its own value does not bind it (LazyVim
+        // `single_import`, whose class is not in the workspace).
+        let mut ws = VirtualWorkspace::new();
+        assert!(ws.has_no_diagnostic(
+            DiagnosticCode::AssignTypeMismatch,
+            r#"
+            local function import(spec)
+                local name = spec.import
+                if type(name) ~= "string" then return end
+                spec.name = name
+                spec.import = function() return name end
+            end
+            return import
+            "#,
+        ));
+        // Controls: a write on the way decides the read, and so does the param's declared field.
+        let mut ws = VirtualWorkspace::new();
+        ws.def(
+            r#"
+            ---@class C
+            ---@field m? string
+
+            local function written(o)
+                o.m = 1
+                After = o.m
+            end
+
+            ---@param o C
+            local function declared(o)
+                Declared = o.m
+                o.m = "x"
+            end
+            return { written, declared }
+            "#,
+        );
+        let after = ws.expr_ty("After");
+        assert_eq!(ws.humanize_type(after), "1");
+        let declared = ws.expr_ty("Declared");
+        assert_eq!(ws.humanize_type(declared), "string?");
+    }
+
+    #[test]
     fn test_wrapping_an_optional_callback_reads_it_before_the_wrapper() {
         // `self.args.on_exit = function() end` assigns a function: a state change like any other
         // write, so the read before it is not that function (lualine `utils/job.lua`).

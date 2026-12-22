@@ -54,6 +54,9 @@ Assumptions:
   - the read's type is a bare `Nil` (or `Unknown`, a re-entered memo): that is the VM's answer for
     a member the owner doesn't declare, not a field type.
 
+  A param's member that the param's type does not declare is `any` (#131): the caller made the table.
+  Not `unknown`, which a local initialized by the read takes for "not inferred".
+
   Otherwise `flow_member_value_type`: for a runtime member owned by a `Decl`, that is
   **the member's own written value** (`type_of_member`), a write that hasn't happened on this path.
   Both exceptions were found on the corpus, not by tests: a broader first rule ("written in the

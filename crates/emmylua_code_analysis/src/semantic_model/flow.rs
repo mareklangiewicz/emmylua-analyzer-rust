@@ -779,7 +779,7 @@ fn flow_member_value_type(model: &SemanticModel, member: &SemanticId) -> Option<
 /// write site, and its own value is the write's value, which this path has not run. Declared
 /// `---@field`s are owned by their class and never take the first branch. For a runtime member,
 /// the read's flow-insensitive type (the declared field, or that same value for an undeclared
-/// table) is what the path holds before the write.
+/// table) is what the path holds before the write. A param's undeclared member is `any` there.
 fn member_entry_type(
     model: &SemanticModel,
     member: &SemanticId,
@@ -789,6 +789,11 @@ fn member_entry_type(
         SemanticId::Member(key) => key.file_id,
         _ => model.file_id(),
     };
+    if is_undeclared_param_member(model, member, access) {
+        // Not `Unknown`: a local initialized by the read would take that for "not inferred" and
+        // fall back to its index-time type, the later write's value.
+        return Some(LuaType::Any);
+    }
     if let Some(access) = access
         && model
             .file_facts_of(member_file)
@@ -805,6 +810,45 @@ fn member_entry_type(
         }
     }
     flow_member_value_type(model, member)
+}
+
+/// Whether `member` was written through a param whose type does not declare it. The caller made
+/// that table, so what the member holds before the write is not known here. `access` is the read;
+/// an assignment target has none, and is asked about through the member's own write.
+fn is_undeclared_param_member(
+    model: &SemanticModel,
+    member: &SemanticId,
+    access: Option<&LuaIndexExpr>,
+) -> bool {
+    let SemanticId::Member(id) = member else {
+        return false;
+    };
+    let Some(facts) = model.file_facts().filter(|_| id.file_id == model.file_id()) else {
+        return false;
+    };
+    let Some(def) = facts.member_by_id(member).filter(|def| {
+        facts
+            .decl_by_id(&def.owner)
+            .is_some_and(|decl| matches!(decl.kind, DeclKind::Param))
+    }) else {
+        return false;
+    };
+    let write = || {
+        model
+            .syntax_tree()?
+            .get_red_root()
+            .covering_element(id.key_range)
+            .ancestors()
+            .find_map(LuaIndexExpr::cast)
+    };
+    access
+        .cloned()
+        .or_else(write)
+        .and_then(|index| index.get_prefix_expr())
+        .is_some_and(|prefix| {
+            let owner_ty = model.type_of_expr(prefix.get_syntax_id());
+            model.expected_key_type(&owner_ty, &def.key).is_none()
+        })
 }
 
 /// Whether the write site that is `member` (a runtime member's identity, see `member_entry_type`)
