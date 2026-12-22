@@ -28,7 +28,8 @@ use crate::semantic_db::facts::member_key_from_index_key;
 use crate::semantic_db::types::PrimitiveType;
 use crate::semantic_model::doc_types::DocTypeScope;
 use crate::semantic_model::flow::{
-    ExprCastMode, apply_expr_casts, original_decl_signatures_at, type_of_expr_with_cast,
+    ExprCastMode, apply_expr_casts, original_decl_signatures_at, resolve_callable_closure,
+    type_of_expr_with_cast,
 };
 use crate::semantic_model::member::{
     MemberInfo, attached_global_table_member, index_signature_for_key, index_signature_type,
@@ -1659,7 +1660,13 @@ impl<'a> InferVm<'a> {
                         )
                     });
                     if let Some((callback_ret, include_error_string)) = callback_ret {
-                        return Value::plain(pcall_return_type(callback_ret, include_error_string));
+                        return Value::plain(pcall_return_type(
+                            callback_ret,
+                            include_error_string.then(|| {
+                                self.declared_failure_result(&callee)
+                                    .unwrap_or(LuaType::String)
+                            }),
+                        ));
                     }
                     return Value::plain(LuaType::Boolean);
                 }
@@ -2579,6 +2586,25 @@ impl<'a> InferVm<'a> {
             }
         }
         false
+    }
+
+    /// The result of a failed `pcall` / `xpcall` as its declaration says it
+    /// (`---@return_overload false, T`). Narrowing by the first result reads the same rows, so a
+    /// value typed any other way keeps a part that no test of that result removes.
+    fn declared_failure_result(&self, callee: &Value) -> Option<LuaType> {
+        let (file_id, closure) = resolve_callable_closure(self.model, callee.owner.clone()?)?;
+        let facts = self.model.file_facts_of(file_id)?;
+        let docs = facts.signature_by_closure(closure)?.docs.as_ref()?;
+        let mut types = docs.return_overloads.iter().map(|(_, syntax)| {
+            self.model
+                .doc_type_lua_in(file_id, *syntax, &docs.generic_params)
+        });
+        docs.return_overload_rows.iter().find_map(|&len| {
+            let row: Vec<LuaType> = types.by_ref().take(len).collect();
+            row.first()
+                .is_some_and(LuaType::is_always_falsy)
+                .then(|| row.get(1).cloned().unwrap_or(LuaType::Nil))
+        })
     }
 
     /// Call return: if the signature has `---@return_overload`, re-merge return slots after

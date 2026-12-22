@@ -850,8 +850,8 @@ pub fn pcall_callback_ret(
 }
 
 /// Build pcall's full return type from its callback return:
-/// `[Boolean, R|String?]` (with String when the error slot is explicitly retained).
-pub fn pcall_return_type(callback_ret: LuaType, include_error_string: bool) -> LuaType {
+/// `[Boolean, R|failure?]`, `failure` being what a failed call returns when that slot is retained.
+pub fn pcall_return_type(callback_ret: LuaType, failure: Option<LuaType>) -> LuaType {
     // A variadic return slot (`R...`) may be zero values in Lua; when pcall retains that
     // slot, use nil as a fallback.
     fn with_nil_for_variadic(ty: LuaType) -> LuaType {
@@ -870,15 +870,14 @@ pub fn pcall_return_type(callback_ret: LuaType, include_error_string: bool) -> L
     } else {
         vec![callback_ret]
     };
-    if callback_slots.is_empty() && include_error_string {
+    if callback_slots.is_empty() && failure.is_some() {
         callback_slots.push(LuaType::Nil);
     }
     let mut slots = vec![LuaType::Boolean];
     for (index, ty) in callback_slots.into_iter().enumerate() {
-        let slot = if index == 0 && include_error_string {
-            LuaType::from_vec(vec![ty, LuaType::String])
-        } else {
-            ty
+        let slot = match &failure {
+            Some(failure) if index == 0 => LuaType::from_vec(vec![ty, failure.clone()]),
+            _ => ty,
         };
         slots.push(with_nil_for_variadic(slot));
     }

@@ -4741,7 +4741,7 @@ fn coerce_table_assign_to_narrowed(
 
 /// Resolve the closure signature of the callee in a call. Follows local function alias chains (`local pred = is_string`)
 /// until the actual closure definition, so type guards don't lose the signature on alias calls.
-fn resolve_callable_closure(
+pub(crate) fn resolve_callable_closure(
     model: &SemanticModel,
     mut decl: SemanticId,
 ) -> Option<(FileId, emmylua_parser::LuaSyntaxId)> {

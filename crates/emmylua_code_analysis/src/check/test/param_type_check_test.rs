@@ -6341,3 +6341,32 @@ mod test {
         }
     }
 }
+
+/// The results of `pcall` and `xpcall` are what the std file declares: on success those of the function, on failure
+/// pcall's message or whatever xpcall's handler returns. A test of the first result separates the two.
+#[test]
+fn test_protected_call_results_follow_the_declared_rows() {
+    use crate::{DiagnosticCode, VirtualWorkspace};
+    let mut ws = VirtualWorkspace::new_with_init_std_lib();
+    let mut wrong = Vec::new();
+    for (call, failure_is_string) in [("pcall(run)", true), ("xpcall(run, handler)", false)] {
+        for (body, fits) in [
+            ("if ok then int(v) end", true),
+            ("if not ok then return end\n  int(v)", true),
+            ("if not ok then v = 0 end\n  int(v)", true),
+            ("if ok then str(v) end", false),
+            ("if not ok then str(v) end", true),
+            ("if not ok then int(v) end", !failure_is_string),
+        ] {
+            let source = format!(
+                "---@param x integer\nlocal function int(x) end\n---@param x string\nlocal function str(x) end\n\
+                 ---@param run fun(): integer\n---@param handler fun(err: any): any\n\
+                 local function f(run, handler)\n  local ok, v = {call}\n  {body}\nend"
+            );
+            if ws.has_no_diagnostic(DiagnosticCode::ParamTypeMismatch, &source) != fits {
+                wrong.push(format!("{call}: {body}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
