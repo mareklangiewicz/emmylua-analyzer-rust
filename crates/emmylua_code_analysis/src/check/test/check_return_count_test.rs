@@ -795,6 +795,43 @@ mod tests {
         }
     }
 
+    /// A call that never returns ends the body, as it ends a branch for a read (#122, #132).
+    #[test]
+    fn test_missing_return_ends_at_a_never_returning_call() {
+        for (last, ok) in [
+            ("fail('x')", true),
+            ("die()", true),
+            ("M.die()", true),
+            ("maybe('x')", false),
+            ("print('x')", false),
+        ] {
+            let source = format!(
+                r#"
+            local M = {{}}
+            ---@return never
+            function M.die() error('x') end
+            ---@return never
+            local function die() error('x') end
+            local function fail(m) error(m) end
+            local function maybe(m) if m then error(m) end end
+            ---@return string
+            local function f(p)
+                if p then return 'a' end
+                {last}
+            end
+            return {{ f, die, fail, maybe, M }}
+            "#
+            );
+            // `error` ends `fail` only as the std's.
+            let mut ws = VirtualWorkspace::new_with_init_std_lib();
+            assert_eq!(
+                ws.has_no_diagnostic(DiagnosticCode::MissingReturn, &source),
+                ok,
+                "{last}"
+            );
+        }
+    }
+
     #[test]
     fn test_missing_return_keeps_local_if_call_condition_dynamic() {
         assert_missing_return_error(

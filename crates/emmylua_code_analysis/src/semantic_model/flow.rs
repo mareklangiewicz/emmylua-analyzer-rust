@@ -2114,8 +2114,8 @@ fn flow_condition_expr(
 }
 
 /// Whether a `CallExprStat` is a call statement returning `never`.
-/// Used to remove branches that cannot continue when backtracking at branch merges.
-fn call_stat_returns_never(
+/// Used to remove branches that cannot continue when backtracking at branch merges, and by `missing-return`.
+pub(crate) fn call_stat_returns_never(
     model: &SemanticModel,
     call_stat_ptr: &emmylua_parser::LuaAstPtr<LuaCallExprStat>,
 ) -> bool {

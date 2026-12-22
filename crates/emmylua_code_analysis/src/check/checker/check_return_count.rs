@@ -8,9 +8,9 @@
 use crate::semantic_db;
 
 use emmylua_parser::{
-    LuaAstNode, LuaAstToken, LuaBlock, LuaCallExprStat, LuaClosureExpr, LuaDoStat, LuaDocType,
-    LuaExpr, LuaForRangeStat, LuaForStat, LuaIfClauseStat, LuaIfStat, LuaRepeatStat, LuaReturnStat,
-    LuaStat, LuaTokenKind, LuaWhileStat,
+    LuaAstNode, LuaAstPtr, LuaAstToken, LuaBlock, LuaCallExprStat, LuaClosureExpr, LuaDoStat,
+    LuaDocType, LuaExpr, LuaForRangeStat, LuaForStat, LuaIfClauseStat, LuaIfStat, LuaRepeatStat,
+    LuaReturnStat, LuaStat, LuaTokenKind, LuaWhileStat,
 };
 
 use crate::DiagnosticCode;
@@ -18,6 +18,7 @@ use crate::semantic_db::def::Signature;
 use crate::semantic_db::facts::own_return_stats;
 use crate::semantic_model::{
     SemanticModel,
+    flow::call_stat_returns_never,
     result_pack::{ResultPack, can_expand_results},
 };
 use crate::{GenericTpl, LuaType};
@@ -331,7 +332,7 @@ fn analyze_stat_returns(stat: &LuaStat, model: &SemanticModel<'_>) -> ReturnFlow
         LuaStat::ForRangeStat(for_range_stat) => {
             analyze_for_range_stat_returns(for_range_stat, model)
         }
-        LuaStat::CallExprStat(call_expr) => analyze_call_expr_stat_returns(call_expr),
+        LuaStat::CallExprStat(call_expr) => analyze_call_expr_stat_returns(call_expr, model),
         LuaStat::BreakStat(_) => ReturnFlow {
             can_break: true,
             ..Default::default()
@@ -473,10 +474,14 @@ fn analyze_if_stat_returns(if_stat: &LuaIfStat, model: &SemanticModel<'_>) -> Re
     flow
 }
 
-fn analyze_call_expr_stat_returns(call_expr_stat: &LuaCallExprStat) -> ReturnFlow {
+fn analyze_call_expr_stat_returns(
+    call_expr_stat: &LuaCallExprStat,
+    model: &SemanticModel<'_>,
+) -> ReturnFlow {
     if call_expr_stat
         .get_call_expr()
         .is_some_and(|call| call.is_error())
+        || call_stat_returns_never(model, &LuaAstPtr::new(call_expr_stat))
     {
         return ReturnFlow::default();
     }
