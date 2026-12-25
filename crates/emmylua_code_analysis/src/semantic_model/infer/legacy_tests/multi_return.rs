@@ -92,6 +92,25 @@ mod test {
     }
 
     #[test]
+    fn test_issue_1540_multi_return_initializer_slots() {
+        let mut ws = VirtualWorkspace::new();
+        ws.def(
+            r#"
+        local function impl()
+            return nil, "err"
+        end
+
+        first = impl()
+        first2, second2 = impl()
+        "#,
+        );
+
+        assert_eq!(ws.expr_ty("first"), ws.ty("nil"));
+        assert_eq!(ws.expr_ty("first2"), ws.ty("nil"));
+        assert_eq!(ws.expr_ty("second2"), ws.ty("string"));
+    }
+
+    #[test]
     fn test_issue_342() {
         let mut ws = VirtualWorkspace::new();
         ws.def(
@@ -188,7 +207,8 @@ mod test {
         assert_eq!(ws.expr_ty("A1"), ws.ty("string"));
         assert_eq!(ws.expr_ty("B1"), ws.ty("number"));
         assert_eq!(ws.expr_ty("A2"), ws.ty("string"));
-        assert_eq!(ws.expr_ty("B2"), ws.ty("any"));
+        // Upstream #1547: a target past a single declared return is a missing value, `nil`.
+        assert_eq!(ws.expr_ty("B2"), ws.ty("nil"));
     }
 
     /// A field assigned from a multi-return local has that local's slot type, not the whole list.
