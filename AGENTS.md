@@ -86,10 +86,12 @@ same verdict as a local run:
 1. Narrow loop: a red test first, then `gndx emmylua test --filter=…` (locally only in a worktree that has
    built, else `--ci`); `probe`, `reduce`; `gndx emmylua fmt` formats.
 2. Commit: only a commit installs (`*.md` may stay uncommitted). `ci`, `judge` and `test --ci` also take
-   uncommitted code, as a snapshot commit. A commit that makes a
-   diagnostic report less gets a correctness review now, before its first judge: read
-   `~/.claude/skills/myreview/stages/correctness.md` and follow it (the skill itself only Marek can invoke): on 2026-12-21 the
-   review changed all four such commits, and each judge started beside it was thrown away. Each shape it must still
+   uncommitted code, as a snapshot commit. A commit with new
+   engine logic (a fix, a merge's conflict resolution, a commit on an upstream PR's branch) gets a correctness review
+   now, before its first judge: read `~/.claude/skills/myreview/stages/correctness.md` and follow it (the skill itself
+   only Marek can invoke): on 2026-12-21 the review changed all four such commits, and each judge started beside it was
+   thrown away. Record what it found as a git note on the commit; `judge` ends by naming a commit without one, with the
+   command. Each shape it must still
    report goes into neospector's `data/emmylua-corpus/must-report/` as a `--> code: message` line, which the judge
    checks; `gndx emmylua laws` checks them against the installed build in a second.
 3. `gndx emmylua judge`: one CI round (build, test, lint), one CI corpus run of that build, and the diff
@@ -101,7 +103,9 @@ same verdict as a local run:
 4. `gndx builds emmylua install --ci --with-gate`, then `gndx gate all` and `gndx nvim dev check emmylua`
    on the Lua repos. Agents run these without asking. After an upstream merge, move the corpus base set
    to the new runs: `gndx emmylua corpus bases --set=…`.
-5. Push `marek-main-fixes`: Marek's call.
+5. Push `marek-main-fixes`: Marek's call. The shared pre-push hook (`.git/hooks/pre-push`, `gndx emmylua pushable`)
+   refuses every branch but `ci/*` whose code has no corpus run; a judge's FAIL counts as one. When it refuses, judge
+   the commit; `--no-verify` is Marek's.
 
 Commits that only touch `*.md` reuse the build of the commit under them, in `ci`, `install --ci` and
 `judge`. A CI round runs only the steps its commit has not passed: a passed lint or test (ledger) and an
@@ -166,6 +170,14 @@ side of the file is the larger one (`flow.rs`, `vm.rs`), resolve hunk by hunk wi
 commit: diff the old fork tip's file for it, and give new resolution code a test of its own. A
 fork test that fails only because upstream deliberately changed its reporting gets adapted, with
 the reason stated in the test.
+
+## Bringing an open upstream PR up to date
+
+`gndx emmylua prs` shows them all, with conflicts. In the branch's worktree: merge `origin/main`; `gndx emmylua ci WT
+--steps=lint` first, since a worktree that never built has no local compile check and `git merge` leaves calls to
+helpers main dropped; the review (gated path, step 2); `test --ci --red-at=origin/main --filter=…` and `ci`;
+`gndx emmylua judge --onto=origin/main`; then the push, with an explicit refspec to `marek`. Green tests hid 100 new
+corpus hits on 1353 (2026-12-26).
 
 ## Memory safety (the session can die)
 
