@@ -1017,3 +1017,30 @@ fn test_first_value_of_rows_keeps_the_unknown_one() {
     );
     assert!(!ws.has_no_diagnostic(DiagnosticCode::UnnecessaryIf, &source));
 }
+
+/// Values past an unknown last call are unknown, not nil: it may give any number of them (#141).
+#[test]
+fn test_values_past_an_unknown_last_call_are_not_nil() {
+    let mut ws = VirtualWorkspace::new();
+    for (returns, fits) in [
+        ("1, ext.many()", true),
+        ("ext.many()", true),
+        ("1, ...", true),
+        // Parentheses keep one value, so the third is nil.
+        ("1, (ext.many())", false),
+        ("1, ext.one", false),
+        ("1, 2", false),
+    ] {
+        let source = format!(
+            "local ext = require('no.such')
+            local function f(...) return {returns} end
+            local a, b, c = f()
+            if c then print(a, b, c) end"
+        );
+        assert_eq!(
+            ws.has_no_diagnostic(DiagnosticCode::UnnecessaryIf, &source),
+            fits,
+            "return {returns}"
+        );
+    }
+}

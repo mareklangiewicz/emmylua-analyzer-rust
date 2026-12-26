@@ -3009,6 +3009,9 @@ pub(crate) fn signature_returns(
             .unwrap_or_else(|| expr_type_of(db, file, config, expr.get_syntax_id()));
             let shell = if index + 1 < exprs.len() || !expands_return_value(&expr) {
                 shell.first_result()
+            } else if index > 0 && shell.is_unknown() {
+                // An unknown last call may give any number of values: slots past it are not nil.
+                TypeShell::Repeat(TypeShell::None.into())
             } else {
                 shell
             };
