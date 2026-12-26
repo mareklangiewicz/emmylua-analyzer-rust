@@ -212,9 +212,9 @@ impl TypeShell {
     /// First value produced by this shell in a single-value context.
     ///
     /// `Multi` rows contribute their first slot; a union of rows contributes the
-    /// union of each row's first slot. `Repeat` values and non-row shells are
-    /// returned unchanged (matching the pre-tree candidate-set behavior). A
-    /// finite row with no slots yields `nil`.
+    /// union of each row's first slot, unknown if one of them is. `Repeat` values
+    /// and non-row shells are returned unchanged (matching the pre-tree
+    /// candidate-set behavior). A finite row with no slots yields `nil`.
     pub fn first_result(self) -> TypeShell {
         match self {
             TypeShell::None => TypeShell::None,
@@ -224,11 +224,7 @@ impl TypeShell {
                 .map(TypeShell::first_result)
                 .unwrap_or(TypeShell::Primitive(PrimitiveType::Nil)),
             TypeShell::Union(members) => {
-                let mut result = TypeShell::None;
-                for member in members {
-                    result.merge(member.first_result());
-                }
-                result
+                merge_slots(members.into_iter().map(TypeShell::first_result))
             }
             TypeShell::Variadic(base) => match unwrap_shell_arc(base) {
                 TypeShell::Tuple(types) => types.into_iter().next().unwrap_or(TypeShell::None),
@@ -411,6 +407,17 @@ mod tests {
         let rows = TypeShell::Union(vec![TypeShell::Multi(vec![int(), TypeShell::None]), int()]);
         assert_eq!(rows.clone().result_slot(0), Some(int()));
         assert_eq!(rows.result_slot(1), Some(TypeShell::None));
+    }
+
+    #[test]
+    fn first_result_union_with_an_unknown_first_slot_is_unknown() {
+        let known = TypeShell::Multi(vec![nil(), string()]);
+        let unknown = TypeShell::Multi(vec![TypeShell::None, int()]);
+        let union = TypeShell::Union(vec![known.clone(), unknown]);
+        assert_eq!(union.clone().first_result(), TypeShell::None);
+        assert_eq!(union.clone().first_result(), union.result_slot(0).unwrap());
+        let empty = TypeShell::Multi(Vec::new());
+        assert_eq!(TypeShell::Union(vec![known, empty]).first_result(), nil());
     }
 
     #[test]

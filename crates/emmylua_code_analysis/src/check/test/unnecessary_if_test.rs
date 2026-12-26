@@ -1,5 +1,5 @@
-use crate::DiagnosticCode;
 use crate::check;
+use crate::{DiagnosticCode, VirtualWorkspace};
 
 #[cfg(test)]
 mod test {
@@ -991,4 +991,29 @@ fn test_doubly_quoted_doc_literal_is_the_inner_string() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A call cut to its first value keeps the row whose first value is unknown (#140).
+#[test]
+fn test_first_value_of_rows_keeps_the_unknown_one() {
+    let mut ws = VirtualWorkspace::new();
+    let rows = "local function rows(c, p) if c then return nil, 'err' end return p, 1 end";
+    let read = "local a = f(false, 'x') if a then print(a) end";
+    for forward in [
+        "return rows(c, p), 0",
+        "return (rows(c, p))",
+        "return rows(c, p)",
+    ] {
+        let source = format!("{rows}\nlocal function f(c, p) {forward} end\n{read}");
+        assert!(
+            ws.has_no_diagnostic(DiagnosticCode::UnnecessaryIf, &source),
+            "{forward}"
+        );
+    }
+    // Every row is known here, and starts with nil.
+    let source = format!(
+        "{}\nlocal function f(c, p) return rows(c, p), 0 end\n{read}",
+        rows.replace("return p, 1", "return nil, 1")
+    );
+    assert!(!ws.has_no_diagnostic(DiagnosticCode::UnnecessaryIf, &source));
 }
