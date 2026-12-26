@@ -4104,6 +4104,14 @@ fn expr_type_call(
             _ => None,
         },
     };
+    if let Some((callee_file, closure)) = callee {
+        if has_overloads(db, callee_file, closure) {
+            return TypeShell::None;
+        }
+        if let Some(declared) = declared_field_result(db, config, callee_file, closure) {
+            return declared;
+        }
+    }
     match callee {
         Some((callee_file, closure_syntax)) => {
             let mut slots = signature_returns(db, callee_file, config, closure_syntax);
@@ -4151,6 +4159,93 @@ fn expr_type_call(
 
             TypeShell::None
         }
+    }
+}
+
+/// Whether the function has `---@overload`s: the shell binds no call arguments, so it cannot
+/// choose one, and the main signature's returns alone may be wrong.
+fn has_overloads(db: &SemanticDatabase, file: FileId, closure: LuaSyntaxId) -> bool {
+    db.file_facts_of(file).is_some_and(|facts| {
+        facts
+            .signature_by_closure(closure)
+            .and_then(|signature| signature.docs.as_ref())
+            .is_some_and(|docs| !docs.overloads.is_empty())
+    })
+}
+
+/// What a call of a function gives by the `---@field` it implements, if it has no return annotation
+/// of its own: under `---@field get fun(): string?` the body of `get` alone (`return "x"`) is too
+/// narrow. Unknown when the field's type does not decide it alone (generics, several functions).
+fn declared_field_result(
+    db: &SemanticDatabase,
+    config: &Emmyrc,
+    file: FileId,
+    closure: LuaSyntaxId,
+) -> Option<TypeShell> {
+    let facts = db.file_facts_of(file)?;
+    let docs = facts.signature_by_closure(closure)?.docs.as_ref();
+    if docs.is_some_and(|docs| !docs.returns.is_empty() || !docs.return_overload_rows.is_empty()) {
+        return None;
+    }
+    let member = facts.member_by_value_syntax(closure)?;
+    let LuaMemberKey::Name(name) = &member.key else {
+        return None;
+    };
+    let field = resolve_owner_set(db, member.owner.clone())
+        .into_iter()
+        .flat_map(|owner| members_of_owner_named(db, owner, name.clone()).to_vec())
+        .find(|other| {
+            db.file_facts_of(other.file_id)
+                .and_then(|facts| facts.member_by_id(&other.id))
+                .is_some_and(|other| matches!(other.source, MemberSource::DocField))
+        })?;
+    let declared = member_type(db, field.file_id, config, field.id);
+    // `---@field get function` says nothing of the returns: the body decides.
+    if matches!(declared, TypeShell::Primitive(PrimitiveType::Function)) {
+        return None;
+    }
+    let mut functions = declared
+        .members()
+        .iter()
+        .filter(|member| !matches!(member, TypeShell::Primitive(PrimitiveType::Nil)));
+    let (Some(TypeShell::Function(fun)), None) = (functions.next(), functions.next()) else {
+        return Some(TypeShell::None);
+    };
+    let result = if fun.returns_multi.len() > 1 {
+        TypeShell::Multi(fun.returns_multi.clone())
+    } else {
+        fun.returns.clone()
+    };
+    Some(if mentions_generic(&result) {
+        TypeShell::None
+    } else {
+        result
+    })
+}
+
+fn mentions_generic(shell: &TypeShell) -> bool {
+    match shell {
+        TypeShell::Generic(_) | TypeShell::StrTpl(_) => true,
+        TypeShell::Multi(items) | TypeShell::Tuple(items) | TypeShell::Union(items) => {
+            items.iter().any(mentions_generic)
+        }
+        TypeShell::Array(base) | TypeShell::Variadic(base) | TypeShell::Repeat(base) => {
+            mentions_generic(base)
+        }
+        TypeShell::GenericInstance(instance) => instance.args.iter().any(mentions_generic),
+        TypeShell::Function(fun) => {
+            mentions_generic(&fun.returns)
+                || fun.params.iter().any(mentions_generic)
+                || fun.returns_multi.iter().any(mentions_generic)
+        }
+        TypeShell::Object(object) => {
+            object.fields.iter().any(|(_, ty)| mentions_generic(ty))
+                || object
+                    .index_access
+                    .iter()
+                    .any(|(key, value)| mentions_generic(key) || mentions_generic(value))
+        }
+        _ => false,
     }
 }
 

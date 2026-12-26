@@ -659,4 +659,94 @@ mod tests {
             "local N = { out = {} }\nN.out.to = function(line) return line end\n"
         ));
     }
+
+    /// A function that only forwards a call is not typed by the callee's main signature when the
+    /// callee has overloads, nor by its body when its class declares the field (#139).
+    #[test]
+    fn test_forward_keeps_overloads_and_declared_fields() {
+        let mut ws = VirtualWorkspace::new();
+        let svc = r#"
+            ---@class Svc
+            ---@field get fun(k: string): string?
+            ---@field opt? fun(): integer?
+            ---@field two fun(): string?, integer
+            ---@field same fun<T>(x: T): T
+            ---@field bare function
+            local Svc = {}
+            function Svc.get(k) return "x" end
+            function Svc.opt() return 1 end
+            function Svc.two() return "x", 1 end
+            function Svc.same(x) return 1 end
+            function Svc.bare() return 1 end
+            ---@overload fun(a: string): string
+            ---@param a integer
+            ---@return integer
+            function Svc.id(a) return a end
+            function Svc.plain() return 1 end
+            "#;
+        let forwards = r#"
+            local F = {}
+            function F.get() return Svc.get("k") end
+            function F.opt() return Svc.opt() end
+            function F.two() return Svc.two() end
+            function F.same() return Svc.same("k") end
+            function F.bare() return Svc.bare() end
+            function F.id() return Svc.id("x") end
+            function F.plain() return Svc.plain() end
+            return F
+            "#;
+        ws.def_file("svc.lua", &format!("{svc}\nreturn Svc"));
+        ws.def_file(
+            "across.lua",
+            &format!("local Svc = require 'svc'\n{forwards}"),
+        );
+        ws.def_file(
+            "within.lua",
+            &format!("{svc}\n{forwards}").replace("Svc", "Own"),
+        );
+        for module in ["across", "within"] {
+            let got = ["get", "opt", "two", "same", "bare", "id", "plain"].map(|name| {
+                let ty = ws.expr_ty(&format!("require('{module}').{name}()"));
+                format!("{name}: {}", ws.humanize_type(ty))
+            });
+            assert_eq!(
+                got,
+                [
+                    "get: string?",
+                    "opt: integer?",
+                    "two: string?",
+                    "same: unknown",
+                    "bare: integer",
+                    "id: unknown",
+                    "plain: integer",
+                ],
+                "{module}"
+            );
+        }
+    }
+
+    /// The same in the file of the call, where the caller's checks read the forwarded type.
+    #[test]
+    fn test_forward_in_one_file_reports_no_false_hit() {
+        let mut ws = VirtualWorkspace::new();
+        let source = r#"
+            local A = {}
+            ---@overload fun(a: string): string
+            ---@param a integer
+            ---@return integer
+            function A.id(a) return a end
+            ---@class SvcOne
+            ---@field get fun(k: string): string?
+            local Svc = {}
+            function Svc.get(k) return "x" .. k end
+            local function fwd_id() return A.id("x") end
+            local function fwd_get() return Svc.get("k") end
+            ---@type string
+            local id = fwd_id()
+            local get = fwd_get()
+            if get then print(get, id) end
+            "#;
+        assert!(ws.has_no_diagnostic(DiagnosticCode::AssignTypeMismatch, source));
+        assert!(ws.has_no_diagnostic(DiagnosticCode::UnnecessaryIf, source));
+    }
 }
