@@ -329,10 +329,12 @@ fn call_operator_self_type_inner(
 
 /// How well a candidate fits a call; greater is better. Args past the last param outrank any
 /// score, so `fun()` never beats a signature that takes them (`f:seek('end')` vs
-/// `fun(whence?, offset?)`).
+/// `fun(whence?, offset?)`). Next come required params the call leaves out: `expand(s)` is not the
+/// overload `fun(s, nosuf?, list: true)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct CallRank {
     surplus: Reverse<usize>,
+    missing: Reverse<usize>,
     score: i32,
 }
 
@@ -574,6 +576,11 @@ fn match_call_candidate_impl(
     // `fun(_: T1..., _: T2...)` can be sliced correctly.
     prebind_variadic_generics(fun, args, align, self_skip, &mut bindings);
 
+    // A last argument such as `...` may fill any number of params: none is left out for sure.
+    let open_tail = args
+        .last()
+        .is_some_and(|arg| matches!(arg.ty, LuaType::Variadic(_)));
+    let mut missing = 0;
     // Also set in the loop: an alias param can expand to `T...`.
     let mut takes_rest = fun.takes_rest();
     for (param_index, (name, param_ty)) in params.iter().enumerate().skip(self_skip) {
@@ -763,6 +770,7 @@ fn match_call_candidate_impl(
         score += if arg.is_some() {
             score_param_match(&param_ty, &arg_ty)
         } else {
+            missing += usize::from(!open_tail && !param_ty.is_optional());
             -50
         };
     }
@@ -777,6 +785,7 @@ fn match_call_candidate_impl(
         bindings,
         CallRank {
             surplus: Reverse(surplus),
+            missing: Reverse(missing),
             score,
         },
     ))
