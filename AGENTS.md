@@ -86,7 +86,8 @@ same verdict as a local run:
 1. Narrow loop: a red test first, then `gndx emmylua test --filter=…` (locally only in a worktree that has
    built, else `--ci`); `probe`, `reduce`; `gndx emmylua fmt` formats.
 2. Commit: only a commit installs (`*.md` may stay uncommitted). `ci`, `judge` and `test --ci` also take
-   uncommitted code, as a snapshot commit. A commit with new
+   uncommitted code, as a snapshot commit; its judge does not carry to the real commit, so commit before the judge
+   you push on. A commit with new
    engine logic (a fix, a merge's conflict resolution, a commit on an upstream PR's branch) gets a correctness review
    now, before its first judge: read `~/.claude/skills/myreview/stages/correctness.md` and follow it (the skill itself
    only Marek can invoke): on 2026-12-21 the review changed all four such commits, and each judge started beside it was
@@ -104,8 +105,8 @@ same verdict as a local run:
    on the Lua repos. Agents run these without asking. After an upstream merge, move the corpus base set
    to the new runs: `gndx emmylua corpus bases --set=…`.
 5. Push `marek-main-fixes`: Marek's call. The shared pre-push hook (`.git/hooks/pre-push`, `gndx emmylua pushable`)
-   refuses every branch but `ci/*` whose code has no corpus run; a judge's FAIL counts as one. When it refuses, judge
-   the commit; `--no-verify` is Marek's.
+   refuses every branch but `ci/*` whose code has no full corpus run, unless it changes only docs or `.github/`
+   against upstream. A judge that reached its corpus verdict counts, PASS or FAIL. When it refuses, judge the commit; `--no-verify` is Marek's.
 
 Commits that only touch `*.md` reuse the build of the commit under them, in `ci`, `install --ci` and
 `judge`. A CI round runs only the steps its commit has not passed: a passed lint or test (ledger) and an
