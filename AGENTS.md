@@ -34,7 +34,7 @@ start at pinned issue #1. Commands: `gndx emmylua --help`, `gndx builds emmylua 
 Marek uses this machine while agents work, so cargo builds, test runs, lint and corpus runs go to GitHub's
 runners (Marek, 2026-12-04). Here an agent dispatches, waits, downloads and reads; it edits, and runs `probe`,
 `reduce`, `stack` and the gate's light steps. Every heavy step has a wrapper that runs it remotely and gives the
-same verdict as a local run:
+same verdict as a local run. A BIN is a path or the commit of a kept build (`a7ad978b`):
 
 | Need | Command (runs on GitHub, but for the first two) |
 |---|---|
@@ -60,26 +60,11 @@ same verdict as a local run:
   row spun the fan overnight) and names the remote command; `GNDX_EMMYLUA_COLD=1` overrides it, only when Marek
   asks. Local cargo runs at `CPUWeight=idle` (`lab.BUILD_CPU_WEIGHT`), so it yields to his work. Run cargo only
   through the lab, never bare.
-- `corpus run --ci` uses a CI build of BINARY's commit (0.25.1's tag too) and the trees at the frozen list's
-  commits (`corpus pin`, applied only on purpose), each with the lab's cap. CI runs compare with each other;
-  against a local run, snacks.nvim differs (243 gitignored test-dep files exist only here; `corpus pin` names it).
-- The fork's `main` only hosts CI: upstream's main plus `.github/workflows/lab.yml`, `corpus.yml` and `bisect.yml`
-  (worktree `ci-host`), generic `workflow_dispatch` workflows that know nothing about their callers. lab.yml takes `units`
-  (each: commit, cargo runs, files to collect, artifact name, cache key) and returns each run's log and exit
-  status. Build, upstream's test, lint, a red tree's test and a timeout alone are all units, their arguments
-  defined once in the lab beside the local commands that use the same lists (`lab.ci_step_unit`, `ci_cargo`).
-  A check no wrapper covers yet gets a unit, not a local run. Try a workflow change from a `ci/*` branch first:
-  `GNDX_EMMYLUA_CI_REF=ci/<commit8> gndx emmylua …`. A NEW workflow file cannot be tried that way: GitHub dispatches
-  only a workflow the default branch already has, so its first run is from `main`.
-- `bisect.yml` runs a whole bisect on one runner (NEW's first-parent chain after OLD, each probe built
-  incrementally); the verdict is data (a `hit` or a `cpu_above` judge), never a script. A fixture dir goes up as one
-  input (≤ 60000 characters: reduce first) and is written on a tmpfs in path order, so commits that walk the
-  workspace unsorted read it as a sorted walk does; the report says when the runner could not. The artifact stays
-  in `~/.cache/gndx/emmylua-bisect/`. Upstream's own workflows stay disabled on the fork.
 - A commit on no fork branch is pushed to `ci/<commit8>` on `marek` without asking, and deleted when its run
-  ends. A killed or timed-out command leaves its branch: `gndx emmylua ci prune --apply` deletes every `ci/*`
-  branch, and refuses while a lab or corpus run is not completed. Every other fork branch, `marek-main-fixes`
-  included, is pushed by Marek.
+  ends. Every other fork branch, `marek-main-fixes` included, is pushed by Marek.
+- **`docs/agents/ci.md`** has how the CI side works. Read it before you edit a workflow (`lab.yml`, `corpus.yml`,
+  `bisect.yml`) or need a check no wrapper covers, when a CI corpus run and a local one disagree, before a `bisect`, and
+  when a CI command was killed, timed out or failed to download (its `ci/*` branch and its run are still there).
 
 ## The gated path (the only one; #1 links here)
 
@@ -100,6 +85,8 @@ same verdict as a local run:
    no hit lost that neospector's truth set (`data/emmylua-corpus/truth/`) labels true. A FAIL lists the lines: reduce
    each one, fix, back to 1. For an added hit, first `probe` a fixture that declares the types your fix now infers. If
    the installed build reports it too, your fix only unmasked it: fix its own cause in a separate commit (cb1dc02f).
+   An added hit the source proves right (the rules: neospector's `data/emmylua-corpus/truth/README.md`) is accepted with
+   its evidence, `gndx emmylua accept RUN TREE FILE:LINE --why=…`; later judges print it apart and do not fail on it.
    The whole diff is in the run's `diff-<base>.txt`. `gndx emmylua score RUN BASE` gives the label score alone, on kept runs.
 4. `gndx builds emmylua install --ci --with-gate`, then `gndx gate all` and `gndx nvim dev check emmylua`
    on the Lua repos. Agents run these without asking. After an upstream merge, move the corpus base set
@@ -108,9 +95,8 @@ same verdict as a local run:
    refuses every branch but `ci/*` whose code has no full corpus run, unless it changes only docs or `.github/`
    against upstream. A judge that reached its corpus verdict counts, PASS or FAIL. When it refuses, judge the commit; `--no-verify` is Marek's.
 
-Commits that only touch `*.md` reuse the build of the commit under them, in `ci`, `install --ci` and
-`judge`. A CI round runs only the steps its commit has not passed: a passed lint or test (ledger) and an
-unexpired build artifact are reused, a failure runs again. When a CI download fails after its retries, `corpus run … --ci --ci-run=ID` fetches the finished run.
+A CI round runs only the steps its commit has not passed (a failure runs again), and in `ci`, `install --ci` and `judge` a
+commit that only touches `*.md` reuses the build of the commit under it.
 
 ## Measuring: the three-way table comes first
 
