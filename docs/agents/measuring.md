@@ -121,7 +121,7 @@ added 11 hits (snacks, plenary, sidekick, lspconfig, argparse);
   kept for the next judge onto the same REF) and folds that noise always. Two runs were not enough on
   2026-12-05 (1473: 3 lines left with two, 0 with three).
   `gndx emmylua prs` prints #14's table from GitHub and the local corpus runs, a judged merge's run
-  for each head it merged (`onto.json`); `--write` puts it in #14 between its `tracker:prs` markers.
+  for each head it merged (`onto.yaml`); `--write` puts it in #14 between its `tracker:prs` markers.
 - Before the PR goes ready, land the same rule on the fork and diff the fork corpus too. It covers
   the trees main crashes or blows up on (tuis, neotest, bufferline, async.nvim, neovim-runtime), so
   upstream's diff is blind there: 1447 went ready with a rule the fork corpus then changed twice
