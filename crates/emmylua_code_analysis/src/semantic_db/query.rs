@@ -2146,7 +2146,6 @@ fn iter_slot_type(
     // Inferring the table argument can ask for this loop variable again.
     let guard_key = (file_id, decl.id.clone());
     if ITER_SLOT_IN_PROGRESS.with(|stack| stack.borrow().contains(&guard_key)) {
-        meet_cycle();
         return None;
     }
     let _guard = IterSlotGuard::enter(guard_key);
@@ -3359,13 +3358,10 @@ thread_local! {
 }
 
 thread_local! {
-    /// How often a query met itself and answered "unknown" for it. An operand that is unknown after
-    /// one of these is a cycle still converging, not a type the shell cannot tell.
-    static CYCLES_MET: Cell<usize> = const { Cell::new(0) };
-}
-
-fn meet_cycle() {
-    CYCLES_MET.with(|met| met.set(met.get().wrapping_add(1)));
+    /// The lowest place in `EXPR_TYPE_IN_PROGRESS` that a query met again, which answers "unknown".
+    /// All from there up is on the cycle: an operand unknown there is still converging, not a type
+    /// the shell cannot tell.
+    static CYCLE_FROM: Cell<usize> = const { Cell::new(usize::MAX) };
 }
 
 struct ExprTypeGuard {
@@ -3429,8 +3425,10 @@ pub(crate) fn expr_type_of(
     expr_syntax: LuaSyntaxId,
 ) -> TypeShell {
     let key = (file_id, expr_syntax);
-    if EXPR_TYPE_IN_PROGRESS.with(|stack| stack.borrow().contains(&key)) {
-        meet_cycle();
+    if let Some(met) =
+        EXPR_TYPE_IN_PROGRESS.with(|stack| stack.borrow().iter().position(|it| *it == key))
+    {
+        CYCLE_FROM.set(CYCLE_FROM.get().min(met));
         return TypeShell::None;
     }
     let _guard = ExprTypeGuard::enter(key);
@@ -3623,9 +3621,13 @@ fn expr_type_node(
                         // a cycle is not that: it adds nothing, which lets
                         // `t.n = t.n and t.n + 1 or 1` converge.
                         let operand = |expr| {
-                            let met = CYCLES_MET.with(Cell::get);
+                            let met_before = CYCLE_FROM.replace(usize::MAX);
                             let shell = expr_type(db, facts, file, config, expr).first_result();
-                            let untold = shell.is_unknown() && met == CYCLES_MET.with(Cell::get);
+                            let met = CYCLE_FROM.get();
+                            CYCLE_FROM.set(met.min(met_before));
+                            let in_cycle =
+                                EXPR_TYPE_IN_PROGRESS.with(|stack| met < stack.borrow().len());
+                            let untold = shell.is_unknown() && !in_cycle;
                             (shell, untold)
                         };
                         let plain_left = is_plain_read(&left);
