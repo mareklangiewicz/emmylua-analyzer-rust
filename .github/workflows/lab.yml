@@ -14,8 +14,9 @@
 #    "cache": "release",                            optional: the rust-cache key (default test)
 #    "components": "clippy, rustfmt",               optional: rustup components
 #    "retention": 3,                                optional: days the artifact is kept (default 14)
+#    "os": "windows",                               optional: linux (default), macos or windows
 #    "env": {"RUSTUP_TOOLCHAIN": "stable"},         optional: the job's environment
-#    "packages": ["libxi-dev"],                     optional: apt packages
+#    "packages": ["libxi-dev"],                     optional: apt packages (linux only)
 #    "neovim": "v0.13.0"}                           optional: the Neovim release put on PATH
 #
 # Each run is `cargo ARGS`, in order, whatever the one before returned. A run that starts with `+pinned` uses the
@@ -37,7 +38,7 @@ on:
   workflow_dispatch:
     inputs:
       units:
-        description: 'JSON [{"id", "repository", "ref", "runs": [[cargo args]], "collect"?, "artifact"?, "cache"?, "components"?, "retention"?, "env"?, "packages"?, "neovim"?}]'
+        description: 'JSON [{"id", "repository", "ref", "runs": [[cargo args]], "collect"?, "artifact"?, "cache"?, "components"?, "retention"?, "os"?, "env"?, "packages"?, "neovim"?}]'
         required: true
       what:
         description: "What the run does, for its name"
@@ -51,10 +52,15 @@ env:
   CARGO_TERM_COLOR: never
   RUST_BACKTRACE: 1
 
+# On every system; macOS has Bash 3.2. `jq -b`: on Windows jq would end its lines in CR LF.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   cargo:
     name: cargo ${{ matrix.unit.id }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.unit.os == 'windows' && 'windows-latest' || matrix.unit.os == 'macos' && 'macos-latest' || 'ubuntu-latest' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -72,17 +78,20 @@ jobs:
         if: matrix.unit.env
         env:
           UNIT: ${{ toJSON(matrix.unit) }}
-        run: jq -r '.env | to_entries[] | "\(.key)=\(.value)"' <<<"$UNIT" >> "$GITHUB_ENV"
+        run: jq -br '.env | to_entries[] | "\(.key)=\(.value)"' <<<"$UNIT" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: ${{ matrix.unit.components }}
+      - name: unzip
+        if: matrix.unit.neovim && runner.os == 'Windows'
+        run: choco install unzip -y
       - uses: rhysd/action-setup-vim@v1
         if: matrix.unit.neovim
         with:
           neovim: true
           version: ${{ matrix.unit.neovim }}
       - name: packages
-        if: matrix.unit.packages
+        if: matrix.unit.packages && runner.os == 'Linux'
         env:
           PACKAGES: ${{ join(matrix.unit.packages, ' ') }}
         run: |
@@ -100,10 +109,11 @@ jobs:
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           mkdir out
-          n=$(jq '.runs | length' <<<"$UNIT")
+          n=$(jq -b '.runs | length' <<<"$UNIT")
           exits=()
           for ((i = 0; i < n; i++)); do
-            mapfile -t args < <(jq -r ".runs[$i][]" <<<"$UNIT") # one arg per line, never word-split or expanded
+            args=() # one per line, never word-split or expanded
+            while IFS= read -r arg; do args+=("$arg"); done < <(jq -br ".runs[$i][]" <<<"$UNIT")
             if [ "${args[0]}" = +pinned ]; then
               pinned=$(awk -F'"' '/^channel/ {print $2}' rust-toolchain.toml)
               rustup toolchain install --no-self-update --profile minimal --component rustfmt "$pinned"
@@ -124,7 +134,7 @@ jobs:
               cp "$f" out/
               names+=("$(basename "$f")")
             fi
-          done < <(jq -r '(.collect // [])[]' <<<"$UNIT")
+          done < <(jq -br '(.collect // [])[]' <<<"$UNIT")
           if [ ${#names[@]} -gt 0 ]; then (cd out && sha256sum "${names[@]}" > SHA256SUMS && cat SHA256SUMS); fi
           jq -n --argjson unit "$UNIT" --arg commit "$COMMIT" --arg rustc "$(rustc --version)" \
             --arg clippy "$(cargo clippy --version 2>/dev/null || true)" --arg run "$RUN" \
