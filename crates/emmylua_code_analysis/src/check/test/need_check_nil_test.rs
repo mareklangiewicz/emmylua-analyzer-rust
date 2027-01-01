@@ -2444,6 +2444,13 @@ mod test {
                 "t[k] = {}\nfor _ in ipairs(names) do local n = #t[k]\nt[k] = maybe end",
                 1,
             ),
+            // The header of a `for` is evaluated once, before its body; the condition of a `while` is not.
+            ("if t[k] then for _ = 1, #t[k] do t[k] = maybe end end", 0),
+            (
+                "if t[k] then for _ in pairs({ #t[k] }) do t[k] = maybe end end",
+                0,
+            ),
+            ("if t[k] then while #t[k] > 1 do t[k] = maybe end end", 1),
             ("if c then t[k] = {} end\nlocal n = #t[k]", 1),
         ];
         let wrong: Vec<_> = cases

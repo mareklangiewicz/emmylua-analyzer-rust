@@ -4,8 +4,8 @@ use super::{live_branches, same_member_access};
 use std::collections::HashSet;
 
 use emmylua_parser::{
-    BinaryOperator, LuaAstNode, LuaExpr, LuaIndexExpr, LuaLoopStat, LuaSyntaxKind, LuaSyntaxNode,
-    UnaryOperator,
+    BinaryOperator, LuaAstNode, LuaBlock, LuaExpr, LuaIndexExpr, LuaLoopStat, LuaSyntaxKind,
+    LuaSyntaxNode, UnaryOperator,
 };
 use rowan::TextSize;
 
@@ -183,14 +183,31 @@ fn loop_writes_since<A>(
         }
         let assign = flow_assign_stat(model, tree, flow)?;
         if LuaClosureId::from_node(assign.syntax()) == closure
-            && loops_around(assign.syntax())
-                .any(|outer| (since..offset).contains(&outer.get_position()))
+            && loops_around(assign.syntax()).any(|outer| {
+                (since..offset).contains(&outer.get_position()) && may_run_before(&outer, offset)
+            })
             && let AssignStep::Established(proof) = check_assignment(tree, flow)?
         {
             proofs.push(proof);
         }
     }
     Some(proofs)
+}
+
+/// Whether the body of a loop that starts before `offset` may run before the code there. That of a `for`
+/// does not when `offset` is in its header, which is evaluated once.
+fn may_run_before(loop_stat: &LuaLoopStat, offset: TextSize) -> bool {
+    let node = loop_stat.syntax();
+    match loop_stat {
+        LuaLoopStat::WhileStat(_) | LuaLoopStat::RepeatStat(_) => true,
+        LuaLoopStat::ForStat(_) | LuaLoopStat::ForRangeStat(_) => {
+            !node.text_range().contains(offset)
+                || node
+                    .children()
+                    .find_map(LuaBlock::cast)
+                    .is_some_and(|body| body.get_range().contains(offset))
+        }
+    }
 }
 
 /// The loops around `node` in its own function, innermost first.
