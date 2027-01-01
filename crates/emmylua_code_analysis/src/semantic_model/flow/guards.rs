@@ -4,14 +4,14 @@ use super::{live_branches, same_member_access};
 use std::collections::HashSet;
 
 use emmylua_parser::{
-    BinaryOperator, LuaAstNode, LuaExpr, LuaIndexExpr, LuaSyntaxKind, UnaryOperator,
+    BinaryOperator, LuaAstNode, LuaExpr, LuaIndexExpr, LuaSyntaxKind, LuaSyntaxNode, UnaryOperator,
 };
 use rowan::{TextRange, TextSize};
 
 use crate::semantic_db::flow::{FlowAntecedent, FlowId, FlowNodeKind, FlowTree, LuaClosureId};
 use crate::{LuaArrayLen, LuaType};
 
-use super::{SemanticModel, flow_condition_expr, literal_type};
+use super::{SemanticModel, flow_assign_stat, flow_condition_expr, literal_type};
 
 /// What an assignment met on the way back from a read means for that path.
 pub(super) enum AssignStep<A> {
@@ -38,9 +38,9 @@ pub(super) struct PathProofs<G, A> {
 }
 
 /// Each incoming path must reach a guard (or an establishing assignment) in the same function
-/// before a goto boundary or entry point. A loop is walked through to what comes before it when
-/// nothing in the loops around the read writes it: the graph leads from a loop to its entry alone,
-/// so a write further down the body would be missed. `guard` says what a condition proves on its
+/// before a goto boundary or entry point. A loop is walked through to what comes before it only when
+/// no loop that may run before the read writes it: the graph leads from a loop to its entry alone,
+/// so a write further down a body, in an earlier iteration, would be missed. `guard` says what a condition proves on its
 /// branch (`None`: it is no guard); callers decide which assignments are safe. A path that gets
 /// no further after a refining guard is proven by what refined it: that guard is nearer to the read
 /// than whatever stopped the walk. A branch that never reaches the read counts for nothing.
@@ -60,7 +60,7 @@ pub(super) fn guarded_on_all_paths<G: Clone, A>(
     // A node, and the conditions that refined the value between it and the read.
     let mut pending = vec![(tree.get_flow_id_at(offset)?, Vec::<(FlowId, G)>::new())];
     let mut visited = HashSet::new();
-    let mut loops_unwritten = None;
+    let mut loops_write = None;
     while let Some((current, mut refined)) = pending.pop() {
         let refined_at: Vec<FlowId> = refined.iter().map(|(flow, _)| *flow).collect();
         if !visited.insert((current, refined_at)) {
@@ -114,18 +114,21 @@ pub(super) fn guarded_on_all_paths<G: Clone, A>(
                     }
                 }
                 FlowNodeKind::LoopLabel => {
-                    let unwritten = *loops_unwritten.get_or_insert_with(|| {
-                        enclosing_loops(index).is_none_or(|range| {
-                            tree.assignments_between(range.start(), range.end())
-                                .all(|(_, flow)| {
-                                    matches!(
-                                        check_assignment(&tree, flow),
-                                        Some(AssignStep::Continue)
-                                    )
-                                })
-                        })
+                    let written = *loops_write.get_or_insert_with(|| {
+                        let end = loops_around(index.syntax())
+                            .last()
+                            .map_or(offset, |range| range.end());
+                        tree.assignments_between(closure.get_range().start(), end)
+                            .any(|(_, flow)| {
+                                flow_assign_stat(model, &tree, flow).is_none_or(|assign| {
+                                    loops_around(assign.syntax()).next().is_some()
+                                }) && !matches!(
+                                    check_assignment(&tree, flow),
+                                    Some(AssignStep::Continue)
+                                )
+                            })
                     });
-                    if !unwritten {
+                    if written {
                         return None;
                     }
                 }
@@ -149,11 +152,9 @@ pub(super) fn guarded_on_all_paths<G: Clone, A>(
     Some(proofs)
 }
 
-/// The range of the outermost loop around `index` in its own function.
-fn enclosing_loops(index: &LuaIndexExpr) -> Option<TextRange> {
-    index
-        .syntax()
-        .ancestors()
+/// The ranges of the loops around `node` in its own function, innermost first.
+fn loops_around(node: &LuaSyntaxNode) -> impl Iterator<Item = TextRange> {
+    node.ancestors()
         .take_while(|node| node.kind() != LuaSyntaxKind::ClosureExpr.into())
         .filter(|node| {
             matches!(
@@ -164,7 +165,6 @@ fn enclosing_loops(index: &LuaIndexExpr) -> Option<TextRange> {
                     | LuaSyntaxKind::ForRangeStat
             )
         })
-        .last()
         .map(|node| node.text_range())
 }
 

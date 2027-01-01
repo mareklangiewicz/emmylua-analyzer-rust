@@ -1044,3 +1044,36 @@ fn test_values_past_an_unknown_last_call_are_not_nil() {
         );
     }
 }
+
+/// A field that only the constructor of a declared class sets is undeclared, not always nil: the
+/// read is an undefined field, but the test may pass. Any other missing field is still always nil.
+#[test]
+fn test_undeclared_constructor_field_is_not_always_falsy() {
+    let mut ws = VirtualWorkspace::new_with_init_std_lib();
+    let constructors = [
+        "local obj = {}\n if opts.pre then obj._pre = opts.pre end\n return setmetatable(obj, self)",
+        "return setmetatable({ _pre = opts.pre }, History)",
+        "local obj = setmetatable({}, { __index = History })\n obj._pre = opts.pre\n return obj",
+    ];
+    let mut wrong = Vec::new();
+    for constructor in constructors {
+        for (body, falsy) in [
+            ("if self._pre then self._pre(1) end", false),
+            ("if self._pre and self.enabled then print(1) end", false),
+            ("if self._other then print(1) end", true),
+        ] {
+            let source = format!(
+                "---@class ctor.History\n---@field enabled boolean\nlocal History = {{}}\n\
+                 History.__index = History\nfunction History:new(opts)\n {constructor}\nend\n\
+                 function History:get()\n {body}\nend\nreturn {{ History }}"
+            );
+            if ws.has_no_diagnostic(DiagnosticCode::UnnecessaryIf, &source) == falsy {
+                wrong.push(format!("falsy should be {falsy}:\n{source}"));
+            }
+            if ws.has_no_diagnostic(DiagnosticCode::UndefinedField, &source) {
+                wrong.push(format!("the field should be undefined:\n{source}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n---\n"));
+}

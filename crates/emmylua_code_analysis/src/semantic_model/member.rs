@@ -748,8 +748,48 @@ pub(crate) fn instances_set_member(model: &SemanticModel, ty: &LuaType, name: &s
     let LuaType::TableConst(class) = ty else {
         return false;
     };
-    if model.file_id() != class.file_id {
-        return instances_set_member(&model.model_for(class.file_id), ty, name);
+    constructor_sets_member(model, class.file_id, name, &|_, metatable| metatable == ty)
+}
+
+/// The same for a class declared with `---@class`, whose constructor may set a field the class does
+/// not declare. Each file that declares a part of it is asked.
+pub(crate) fn declared_class_instances_set_member(
+    model: &SemanticModel,
+    ty: &LuaType,
+    name: &str,
+) -> bool {
+    let (LuaType::Ref(id) | LuaType::Def(id)) = ty else {
+        return false;
+    };
+    let is_class = |model: &SemanticModel, metatable: &LuaType| match metatable {
+        LuaType::Ref(other) | LuaType::Def(other) => other == id,
+        LuaType::TableConst(table) => matches!(
+            table_const_class_type(model, table),
+            Some(LuaType::Ref(other) | LuaType::Def(other)) if other == *id
+        ),
+        _ => false,
+    };
+    let mut files = Vec::new();
+    for def in model.type_def_locations(id.get_name()) {
+        if !files.contains(&def.file_id) {
+            files.push(def.file_id);
+        }
+    }
+    files
+        .into_iter()
+        .any(|file_id| constructor_sets_member(model, file_id, name, &is_class))
+}
+
+/// Whether a `setmetatable` call in `file_id` gives a table with a field `name` a metatable that
+/// `is_class` accepts, or one whose `__index` it accepts.
+fn constructor_sets_member(
+    model: &SemanticModel,
+    file_id: FileId,
+    name: &str,
+    is_class: &dyn Fn(&SemanticModel, &LuaType) -> bool,
+) -> bool {
+    if model.file_id() != file_id {
+        return constructor_sets_member(&model.model_for(file_id), file_id, name, is_class);
     }
     let Some(facts) = model.file_facts() else {
         return false;
@@ -759,7 +799,7 @@ pub(crate) fn instances_set_member(model: &SemanticModel, ty: &LuaType, name: &s
         .setmetatable_calls()
         .iter()
         .any(|&(range, instance, metatable)| {
-            let mut owners = table_owners(model, &InFiled::new(class.file_id, range));
+            let mut owners = table_owners(model, &InFiled::new(file_id, range));
             if instance.get_kind() == LuaSyntaxKind::NameExpr
                 && let Some(decl) = model.resolve_name(range.start())
             {
@@ -767,7 +807,7 @@ pub(crate) fn instances_set_member(model: &SemanticModel, ty: &LuaType, name: &s
                     .decl_by_id(&decl)
                     .and_then(|decl| decl.value_table_syntax);
                 if let Some(table) = table {
-                    let table = InFiled::new(class.file_id, table.get_range());
+                    let table = InFiled::new(file_id, table.get_range());
                     owners.extend(table_owners(model, &table));
                 }
                 owners.push(decl);
@@ -779,10 +819,10 @@ pub(crate) fn instances_set_member(model: &SemanticModel, ty: &LuaType, name: &s
                 return false;
             }
             let metatable = model.type_of_expr(metatable);
-            metatable == *ty
+            is_class(model, &metatable)
                 || model
                     .member_info(&metatable, &index_key)
-                    .is_some_and(|index| index.typ == *ty)
+                    .is_some_and(|index| is_class(model, &index.typ))
         })
 }
 

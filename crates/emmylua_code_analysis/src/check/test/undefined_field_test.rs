@@ -2552,6 +2552,35 @@ fn a_guarded_read_of_an_open_owner_is_not_undefined() {
             end",
             2,
         ),
+        // A `break` leaves before the write, which an earlier iteration may have run.
+        (
+            "---@param c guarded.Missing
+            ---@param d guarded.Missing
+            return function(c, d)
+                if c.root then
+                    while true do
+                        if d == c then break end
+                        c = d
+                    end
+                    print(c.root)
+                end
+            end",
+            2,
+        ),
+        (
+            "---@param c guarded.Missing
+            ---@param d guarded.Missing
+            return function(c, d)
+                if c.root then
+                    while true do
+                        if d == c then break end
+                        d = c
+                    end
+                    for i = 1, 3 do print(i, c.root) end
+                end
+            end",
+            1,
+        ),
     ] {
         let diags = check_source(&format!("{decls}\n{body}"));
         expect_that!(
