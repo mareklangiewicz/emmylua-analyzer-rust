@@ -12,13 +12,13 @@ read the section for the path you are on.
 - `corpus diff` exit 2 means "not comparable", not "no difference". A tree that failed the same way on
   both sides (both `crash`, both `refused`) is excluded and named, not refused (#39); a tree whose
   outcome differs, or `unknown` on both, still refuses.
-- A passed `emmylua gate` keeps its corpus step as the base `gate-<commit8>-<MMDD>`: the installed
+- A passed `gndx lab gate` keeps its corpus step as the base `gate-<commit8>-<MMDD>`: the installed
   build's base, with no second run.
 - `corpus diff` pairs hits by `file:line` and folds small line moves, so it reads a change to a
   diagnostic's range as no change. Judge a range or column change with `corpus diff --exact`,
   which keys on the whole range and folds nothing (#73: 0 changed lines by default, 144 +/- pairs
   exact).
-- `corpus run` of a `+dirty` build (`gndx emmylua build .` with uncommitted changes) skips
+- `corpus run` of a `+dirty` build (`gndx lab build .` with uncommitted changes) skips
   mason.nvim and says so before the first tree. Its commit is unknown, so the lab vouches for no
   blowup fix. The run is a subset run, and `corpus diff BASE LABEL` counts mason as skipped (#87).
 - Run-to-run noise: `corpus repeat LABEL BIN`, then `corpus diff A B --noise=LABEL` folds
@@ -72,8 +72,8 @@ read the section for the path you are on.
 
 ## Mutation evidence for a test
 
-`gndx emmylua test --filter=… --red-patch=FILE.diff` runs the filtered tests on HEAD with a mutant
-applied, in the scratch worktree. `gndx emmylua mutant F OLD NEW` writes FILE.diff: F as of HEAD
+`gndx lab test --filter=… --red-patch=FILE.diff` runs the filtered tests on HEAD with a mutant
+applied, in the scratch worktree. `gndx lab mutant F OLD NEW` writes FILE.diff: F as of HEAD
 with the literal OLD (exactly once) replaced by NEW. Each filter must catch it: a NOT RED filter is
 a test that cannot see that mutation (`colon_extra = 0` in `param_count.rs` is caught by
 `redundant_parameter_test` alone).
@@ -95,7 +95,7 @@ added 11 hits (snacks, plenary, sidekick, lspconfig, argparse);
 
 ## Porting a fork fix upstream
 
-- Move the code with `gndx emmylua port A..B T` (or one commit, or several ranges in order:
+- Move the code with `gndx lab port A..B T` (or one commit, or several ranges in order:
   `port cd052a7a,6ccc474c T`), never `cherry-pick`:
   `cherry-pick --abort` throws away conflict resolutions already made (#89). It creates worktree T off
   a fetched `origin/main`, applies `git diff A^ B -- F | git apply -3` one file at a time (fork-only
@@ -141,7 +141,7 @@ Other agents load this machine.
 
 ## A crash, hang or blowup on a tree
 
-`outcome` on all three builds → `stack` the failing one → `gndx emmylua fork` for the fix touching
+`outcome` on all three builds → `stack` the failing one → `gndx lab fork` for the fix touching
 those frames → cherry-pick onto upstream in a scratch worktree, re-run `outcome` → `reduce` last.
 
 - `stack` ends with the fork-only commits touching each busy frame's file. Read those first: the 1361

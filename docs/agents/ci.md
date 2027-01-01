@@ -26,6 +26,6 @@ What runs where, and the commands, are in `AGENTS.md` "Remote first". This file 
 
 ## After a killed or failed command
 
-- A killed or timed-out command leaves its branch: `gndx emmylua ci prune --apply` deletes every `ci/*` branch, and
+- A killed or timed-out command leaves its branch: `gndx lab ci prune --apply` deletes every `ci/*` branch, and
   refuses while a lab or corpus run is not completed.
 - When a CI download fails after its retries, `corpus run … --ci --ci-run=ID` fetches the finished run.

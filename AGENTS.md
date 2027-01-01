@@ -34,14 +34,15 @@ start at pinned issue #1. Commands: `gndx emmylua --help`, `gndx builds emmylua 
 Marek uses this machine while agents work, so cargo builds, test runs, lint and corpus runs go to GitHub's
 runners (Marek, 2026-12-04). Here an agent dispatches, waits, downloads and reads; it edits, and runs `probe`,
 `reduce`, `stack` and the gate's light steps. Every heavy step has a wrapper that runs it remotely and gives the
-same verdict as a local run. A BIN is a path or the commit of a kept build (`a7ad978b`):
+same verdict as a local run. `gndx lab` picks the project from WT, else from the current directory; outside a worktree
+of this repo add `--tool=emmylua`. A BIN is a path or the commit of a kept build (`a7ad978b`):
 
 | Need | Command (runs on GitHub, but for the first two) |
 |---|---|
-| does it compile, in a worktree that has built | `gndx emmylua check WT` (here: ~5 s after an edit, 25 s the first time) |
-| a filtered test, in a worktree that has built | `gndx emmylua test WT --filter=…` (here) |
-| a test, red then green | `gndx emmylua test WT --ci --filter=… [--red-uncommitted / --red-at=… / --red-revert=… / --red-patch=…]` |
-| build, whole tests, lint of a commit | `gndx emmylua ci WT [--steps=build,test,lint]` (a CI lint counts as `lint`) |
+| does it compile, in a worktree that has built | `gndx lab check WT` (here: ~5 s after an edit, 25 s the first time) |
+| a filtered test, in a worktree that has built | `gndx lab test WT --filter=…` (here) |
+| a test, red then green | `gndx lab test WT --ci --filter=… [--red-uncommitted / --red-at=… / --red-revert=… / --red-patch=…]` |
+| build, whole tests, lint of a commit | `gndx lab ci WT [--steps=build,test,lint]` (a CI lint counts as `lint`) |
 | judge a fork change | `gndx emmylua judge` (chains `ci`, a CI corpus run and the diff) |
 | install a build | `gndx builds emmylua install --ci --with-gate` |
 | upstream main's build | `gndx builds emmylua upstream --fetch --ci` |
@@ -68,8 +69,8 @@ same verdict as a local run. A BIN is a path or the commit of a kept build (`a7a
 
 ## The gated path (the only one; #1 links here)
 
-1. Narrow loop: a red test first, then `gndx emmylua test --filter=…` (locally only in a worktree that has
-   built, else `--ci`); `probe`, `reduce`; `gndx emmylua fmt` formats.
+1. Narrow loop: a red test first, then `gndx lab test --filter=…` (locally only in a worktree that has
+   built, else `--ci`); `probe`, `reduce`; `gndx lab fmt` formats.
 2. Commit: only a commit installs (`*.md` may stay uncommitted). `ci`, `judge` and `test --ci` also take
    uncommitted code, as a snapshot commit; its judge does not carry to the real commit, so commit before the judge
    you push on. A commit with new
@@ -113,7 +114,7 @@ commit that only touches `*.md` reuses the build of the commit under it.
   `--red-revert` was NOT RED on the fork while the fork corpus held all 146 false hits.
 - Spend CPU on the narrow loop. Reduce each added corpus line to a fixture (from its real tree,
   `reduce --unless-bin`, see `measuring.md`), iterate with
-  `gndx emmylua test --filter=…` and `corpus run LABEL BIN --trees=a,b` (diffed against today's full
+  `gndx lab test --filter=…` and `corpus run LABEL BIN --trees=a,b` (diffed against today's full
   run), and run the full corpus and the full test suite once, before the commit.
 - `docs/agents/measuring.md`, one section per path: a corpus base or diff (stale base, exit 2,
   `--exact`, `+dirty`); a `probe` fixture (flags, mapping a class, library form); mutation
@@ -122,15 +123,15 @@ commit that only touches `*.md` reuses the build of the commit under it.
 - A changed corpus line that may be run-to-run **noise** (record-field order, file order): fold it
   with `corpus diff --noise=LABEL` (a `corpus repeat`, or a CI run and its `corpus rerun`s `LABEL-2`…) or show
   each rerun's count with `--also=`, before calling it a change.
-- **Porting a fork fix upstream:** `gndx emmylua port A..B T`, then `measuring.md` § Porting.
+- **Porting a fork fix upstream:** `gndx lab port A..B T`, then `measuring.md` § Porting.
 
 ## Building and testing
 
-- `install --with-gate` runs `gndx emmylua gate` on exactly the built binaries and installs only on
+- `install --with-gate` runs `gndx lab gate` on exactly the built binaries and installs only on
   a pass; a failure means a fix-up commit and the path again from step 3. What is installed:
   `gndx builds emmylua status`.
 - **One target dir per worktree.** A shared `CARGO_TARGET_DIR` silently runs the previous
-  worktree's test binary. A passing `gndx emmylua test` prints no test names: confirm with
+  worktree's test binary. A passing `gndx lab test` prints no test names: confirm with
   `<target>/debug/build/emmylua_code_analysis/*/out/emmylua_code_analysis-* --list | grep NAME`.
 - **Stage explicit paths.** Workspace `cargo test` rewrites
   `crates/emmylua_code_analysis/resources/std-zh_CN/`; restore it with `git checkout --` and check
@@ -148,7 +149,7 @@ commit that only touches `*.md` reuses the build of the commit under it.
 
 ## Merging upstream
 
-`gndx emmylua sync plan` is the routine. When upstream rewrites a type, read its new definition and our diff to that
+`gndx lab sync plan` is the routine. When upstream rewrites a type, read its new definition and our diff to that
 file before the conflict hunks, one file at a time. When upstream rewrites a file the fork patched lightly: take
 upstream's file whole (`git checkout --theirs`), then replay each fork-only commit touching it,
 oldest first (`git show C -- FILE | git apply -3`), led by the fork's failing tests. When the fork's
@@ -160,7 +161,7 @@ the reason stated in the test.
 
 ## Bringing an open upstream PR up to date
 
-`gndx emmylua prs` shows them all, with conflicts. In the branch's worktree: merge `origin/main`; `gndx emmylua ci WT
+`gndx emmylua prs` shows them all, with conflicts. In the branch's worktree: merge `origin/main`; `gndx lab ci WT
 --steps=lint` first, since a worktree that never built has no local compile check and `git merge` leaves calls to
 helpers main dropped; the review (gated path, step 2); `test --ci --red-at=origin/main --filter=…` and `ci`;
 `gndx emmylua judge --onto=origin/main`; then the push, with an explicit refspec to `marek`. Green tests hid 100 new
