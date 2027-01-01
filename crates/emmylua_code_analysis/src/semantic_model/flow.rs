@@ -7475,15 +7475,15 @@ fn filter_type_by_member_truthiness(
             Some(member_ty) => member_ty,
             // A value without fields (`nil`, a function) is no open table: no member is truthy.
             // Neither is an array for a named key.
-            None if !model.has_closed_member_surface(&component)
+            None if !model.missing_member_is_nil(&component, key)
                 && !(component.is_nil()
                     || component.is_boolean()
                     || component.is_number()
                     || component.is_function()
                     || component.is_array() && matches!(key, LuaMemberKey::Name(_))) =>
             {
-                // Open table types may gain the field at runtime; their truthiness
-                // is unknown, so keep the component on both narrowing branches.
+                // Open table types may gain the field at runtime, and a constructor may set it on an
+                // instance; their truthiness is unknown, so keep the component on both branches.
                 kept.push(component);
                 continue;
             }

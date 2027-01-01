@@ -1045,6 +1045,55 @@ fn test_values_past_an_unknown_last_call_are_not_nil() {
     }
 }
 
+/// The constructor may be the one of a class that the receiver's class extends, and the class may be
+/// generic or behind an alias. Narrowing by such a field keeps the receiver.
+#[test]
+fn test_constructor_field_through_other_receivers() {
+    let mut wrong = Vec::new();
+    for (body, reported) in [
+        (
+            "function Derived:get() if self._pre then print(1) end end",
+            false,
+        ),
+        (
+            "function Derived:get() if self._other then print(1) end end",
+            true,
+        ),
+        (
+            "---@param b recv.Box<string>\nfunction M.f(b) if b._pre then print(1) end end",
+            false,
+        ),
+        (
+            "---@param b recv.Box<string>\nfunction M.f(b) if b._other then print(1) end end",
+            true,
+        ),
+        (
+            "---@param b recv.Alias\nfunction M.f(b) if b._pre then print(1) end end",
+            false,
+        ),
+        // `b` is still a `recv.Base` inside the branch, whose `flag` is a literal.
+        (
+            "---@param b recv.Base\nfunction M.f(b) if b._pre then if b.flag then print(1) end end end",
+            true,
+        ),
+    ] {
+        let source = format!(
+            "---@class recv.Base\n---@field flag true\nlocal Base = {{}}\nBase.__index = Base\n\
+             function Base:new(opts) return setmetatable({{ _pre = opts.pre }}, self) end\n\
+             ---@class recv.Derived: recv.Base\nlocal Derived = setmetatable({{}}, {{ __index = Base }})\n\
+             ---@class recv.Box<T>\n---@field v T\nlocal Box = {{}}\nBox.__index = Box\n\
+             function Box.new(o) return setmetatable({{ _pre = o.pre }}, Box) end\n\
+             ---@alias recv.Alias recv.Base\n\
+             local M = {{}}\n{body}\nreturn {{ M, Base, Derived, Box }}"
+        );
+        let mut ws = VirtualWorkspace::new_with_init_std_lib();
+        if ws.has_no_diagnostic(DiagnosticCode::UnnecessaryIf, &source) == reported {
+            wrong.push(format!("reported should be {reported}:\n{body}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n---\n"));
+}
+
 /// A field that only the constructor of a declared class sets is undeclared, not always nil: the
 /// read is an undefined field, but the test may pass, also through a local. Any other missing field
 /// is still always nil.

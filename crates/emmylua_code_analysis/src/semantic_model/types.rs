@@ -5,7 +5,7 @@ use super::prelude::*;
 use crate::LuaTypeIdentifier;
 use crate::semantic_db::TypeDefList;
 use crate::semantic_db::facts::member_key_from_index_key;
-use crate::semantic_model::member::index_signature_for_key;
+use crate::semantic_model::member::{index_signature_for_key, instances_set_member};
 use crate::semantic_model::signature::needs_rich_doc_type;
 use crate::semantic_model::type_eval::substitute_named_refs;
 use emmylua_parser::{LuaForStat, LuaTableExpr};
@@ -116,6 +116,14 @@ impl<'db> SemanticModel<'db> {
             LuaType::Instance(instance) => self.has_closed_member_surface(instance.get_base()),
             _ => false,
         }
+    }
+
+    /// Whether a read of `key` on `ty`, which has no such member, gives `nil` for certain: `ty` lists
+    /// its members ([`Self::has_closed_member_surface`]), and no constructor of the class sets `key` on
+    /// its instances, which `ty` may be one of.
+    pub(crate) fn missing_member_is_nil(&self, ty: &LuaType, key: &LuaMemberKey) -> bool {
+        self.has_closed_member_surface(ty)
+            && !matches!(key, LuaMemberKey::Name(name) if instances_set_member(self, ty, name))
     }
 
     /// All definition locations of a named type (used by duplicate-type checks).

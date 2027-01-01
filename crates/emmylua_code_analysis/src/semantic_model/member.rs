@@ -11,10 +11,12 @@ use crate::semantic_db::def::{
 };
 use crate::semantic_model::infer::unify::{self, TplBindings};
 use crate::semantic_model::infer::{InferGuard, InferResult};
-use crate::semantic_model::type_eval::{substitute_named_refs, with_expanded_alias};
+use crate::semantic_model::type_eval::{
+    expand_alias_head, substitute_named_refs, with_expanded_alias,
+};
 use crate::{
     FileId, GenericTplId, InFiled, LuaAliasCallKind, LuaGenericType, LuaIntersectionType,
-    LuaMemberKey, LuaObjectType, LuaType,
+    LuaMemberKey, LuaObjectType, LuaType, LuaTypeDeclId,
 };
 use crate::{Member, semantic_db::facts::FileFacts};
 use smol_str::SmolStr;
@@ -737,21 +739,48 @@ pub(crate) fn metatable_type(
     None
 }
 
-/// Whether a constructor of the class `ty` sets `name` on its instances: `setmetatable({ name = v }, C)`,
-/// or `obj.name = v` for the `obj` given to it. The metatable is `C` itself (`self` in `C:new()`) or one
-/// whose `__index` is `C`. The class does not record these fields, and its methods read them as
-/// `self.name`. Asked are the file of a class table, and each file that declares a part of a `---@class`.
+/// Whether a constructor of the class `ty`, or of a class it extends, sets `name` on its instances:
+/// `setmetatable({ name = v }, C)`, or `obj.name = v` for the `obj` given to it. The metatable is `C`
+/// itself (`self` in `C:new()`) or one whose `__index` is `C`. The class does not record these fields,
+/// and its methods read them as `self.name`. Asked are the file of a class table, and each file that
+/// declares a part of a `---@class`.
 ///
 /// The instance is found by its declaration, not its type: inferring `obj` may run a method that
 /// reads the same field.
 pub(crate) fn instances_set_member(model: &SemanticModel, ty: &LuaType, name: &str) -> bool {
-    match ty {
-        LuaType::TableConst(class) => constructor_sets_member(model, class.file_id, ty, name),
-        LuaType::Ref(id) | LuaType::Def(id) => model
-            .type_defs_of(id)
+    if let LuaType::TableConst(class) = ty {
+        return constructor_sets_member(model, class.file_id, ty, name);
+    }
+    let mut classes: Vec<_> = expand_alias_head(model, ty)
+        .and_then(|class| class_id(&class))
+        .into_iter()
+        .collect();
+    let mut next = 0;
+    while let Some(id) = classes.get(next).cloned() {
+        next += 1;
+        let class = LuaType::Ref(id.clone());
+        if model
+            .type_defs_of(&id)
             .iter()
-            .any(|def| constructor_sets_member(model, def.file_id, ty, name)),
-        _ => false,
+            .any(|def| constructor_sets_member(model, def.file_id, &class, name))
+        {
+            return true;
+        }
+        for base in model.base_types(&id).iter().filter_map(class_id) {
+            if !classes.contains(&base) {
+                classes.push(base);
+            }
+        }
+    }
+    false
+}
+
+/// The declaration a named type refers to, whatever its type arguments.
+fn class_id(ty: &LuaType) -> Option<LuaTypeDeclId> {
+    match ty {
+        LuaType::Ref(id) | LuaType::Def(id) => Some(id.clone()),
+        LuaType::Generic(generic) => Some(generic.get_base_type_id()),
+        _ => None,
     }
 }
 
@@ -803,16 +832,16 @@ fn constructor_sets_member(
 
 /// Whether `ty` is `class`, or the table that defines it.
 fn is_class_or_its_table(model: &SemanticModel, ty: &LuaType, class: &LuaType) -> bool {
-    match (ty, class) {
-        (LuaType::Ref(id) | LuaType::Def(id), LuaType::Ref(other) | LuaType::Def(other)) => {
-            id == other
+    let Some(class) = class_id(class) else {
+        return ty == class;
+    };
+    let id = match ty {
+        LuaType::TableConst(table) => {
+            table_const_class_type(model, table).and_then(|defined| class_id(&defined))
         }
-        (LuaType::TableConst(table), LuaType::Ref(_) | LuaType::Def(_)) => {
-            table_const_class_type(model, table)
-                .is_some_and(|defined| is_class_or_its_table(model, &defined, class))
-        }
-        _ => ty == class,
-    }
+        _ => class_id(ty),
+    };
+    id == Some(class)
 }
 
 /// Whether `table`, which has no recorded member `key`, may have one all the same, because its file

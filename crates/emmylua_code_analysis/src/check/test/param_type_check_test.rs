@@ -14,6 +14,28 @@ mod test {
     };
     use crate::{DiagnosticCode, Emmyrc, LuaType, VirtualWorkspace};
 
+    /// A member that one class of a union lacks is nil there, unless a constructor of that class
+    /// sets it.
+    #[test]
+    fn test_constructor_field_of_a_union_member_is_no_nil() {
+        for (name, reported) in [("_pre", false), ("_other", true)] {
+            let source = format!(
+                "---@class ctor.A\nlocal A = {{}}\nA.__index = A\n\
+                 function A.new(o) return setmetatable({{ _pre = o.pre }}, A) end\n\
+                 ---@class ctor.B\n---@field _pre string\n---@field _other string\n\
+                 ---@param s string\nlocal function take(s) return s end\n\
+                 ---@param x ctor.A|ctor.B\nlocal function f(x) return take(x.{name}) end\n\
+                 return {{ A, f }}"
+            );
+            let mut ws = VirtualWorkspace::new_with_init_std_lib();
+            assert_eq!(
+                !ws.has_no_diagnostic(DiagnosticCode::ParamTypeMismatch, &source),
+                reported,
+                "{source}"
+            );
+        }
+    }
+
     // 普通联合参数接受其中的具体类型, 保留返回信息并拒绝不属于联合的实参.
     #[test]
     fn test_concrete_union_argument_preserves_return() {

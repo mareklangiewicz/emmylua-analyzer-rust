@@ -96,7 +96,8 @@ Not covered: `t[k] or d` still has the type `V` alone, without `d`'s.
 `{ __index = C }` as the metatable count too). The VM then reads the field as `unknown`, not `nil`, for `C.x` as well.
 For a class without `---@class`, `undefined-field` accepts it on `self` alone, so in a table the module returns `C.x` and
 a misspelt `self.x` are still reported. For a `---@class` the field stays undefined (its declared fields decide), but it
-is no proof of nil; the constructors are looked for in each file that declares the class.
+is no proof of nil (`missing_member_is_nil`); the constructors are looked for in each file that declares the class or
+one it extends.
 
 ## `undefined-field` on a required module (#138)
 

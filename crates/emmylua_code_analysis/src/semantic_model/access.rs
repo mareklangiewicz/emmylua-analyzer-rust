@@ -814,10 +814,10 @@ impl<'db> SemanticModel<'db> {
             // Only closed named types have a definite missing member (`nil`).
             // Table literals / structural table types are open and infer `Unknown`;
             // an unresolved name placeholder also has no member surface.
-            self.has_closed_member_surface(component)
-                && self.member_type(component, &key).is_none()
+            self.member_type(component, &key).is_none()
                 // `---@field [string] any` covers the key even without a named member.
                 && index_signature_for_key(self, component, &key).is_none()
+                && self.missing_member_is_nil(component, &key)
         })
     }
     /// Resolves member references in index expressions (single member resolution entry point):

@@ -23,6 +23,7 @@ An `IndexExpr` read is not one query. The read layer (IndexExpr arm, flow.rs) pi
 Every exit passes through `guarded_index_type` (the `guarded` closure, fork 8f94b3fe; on main only
 the tail does).
 Its walk (`guarded_on_all_paths`) is the only one a member with no id gets (a field of an inline `{ x: T }`).
+A loop on the way stops it only when a loop that may run before the read writes the access (`loops_write`).
 Each path back ends at the first guard that settles it (not nil, or `type(t.x) == 'name'`). `type(t.x) ~= 'name'`
 only refines the path, since a nil it leaves may be gone by an earlier guard, and it proves no presence for
 `LocalTableFlow` (#136).
@@ -33,8 +34,9 @@ Assumptions:
   b–e each trace or project a different one, and the first that answers wins.
 - **A2.** A runtime member that was written *somewhere before* the read (step d) holds the read's
   value. Position is not path: the write may sit on a branch the read's path skips.
-- **A3.** A member with no id (step f) is the VM's business. The VM types a missing member of a
-  table as `Nil`.
+- **A3.** A member with no id (step f) is the VM's business. The VM types a missing member as `Nil`
+  only when `missing_member_is_nil` says so (a class or enum, and no constructor sets the field); a
+  table's is `Unknown`.
   Not for a literal that is the default of an `or` (`o.s or {}`, `is_or_default`, #133): the value may be the
   left side, whose unknown type the union drops.
 
@@ -173,9 +175,10 @@ Some call `type_of_expr` too, so check the call site.
   other components' field type. The fork adds `&& !is_compatible(nil, param)` (upstream 1423).
 
 Assumption:
-- **X1.** "A missing member reads as nil" lives in the read type. It doesn't: it lives in two
-  other places with two answers (the VM's `Nil` for a plain table, A3; the checker's special case
-  for a union), and the read layer gives a third (the present components' type).
+- **X1.** "A missing member reads as nil" lives in the read type. It doesn't: it lives in three
+  other places, which share `missing_member_is_nil`: the VM (A3), the narrowing by a member test
+  (`filter_type_by_member_truthiness`) and the checker's special case for a union. The read layer
+  gives another answer (the present components' type).
 
 ## 7. Widening a local: loop-carried and captured reads (`widen_loop_carried`, flow.rs)
 
