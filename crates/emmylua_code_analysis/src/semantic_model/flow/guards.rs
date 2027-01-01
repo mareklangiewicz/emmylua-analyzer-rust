@@ -162,7 +162,8 @@ pub(super) fn guarded_on_all_paths<G: Clone, A>(
 /// What the writes of the access in the loops that start between `since` and the read at `offset`
 /// prove; `None` when one of them proves nothing. The graph leads from a loop to its entry alone, so the walk
 /// itself misses a write further down the body, run in an earlier iteration, and one before a `break`.
-/// A loop around both places runs `since` again before each read.
+/// A loop around both places runs `since` again before each read. A write computed from the read
+/// itself (`t[k] = math.max(t[k], n)`) adds nothing to it.
 fn loop_writes_since<A>(
     model: &SemanticModel,
     tree: &FlowTree,
@@ -176,7 +177,10 @@ fn loop_writes_since<A>(
         .last()
         .map_or(offset, |outermost| outermost.get_range().end());
     let mut proofs = Vec::new();
-    for (_, flow) in tree.assignments_between(since, end) {
+    for (range, flow) in tree.assignments_between(since, end) {
+        if range.contains(offset) {
+            continue;
+        }
         let assign = flow_assign_stat(model, tree, flow)?;
         if LuaClosureId::from_node(assign.syntax()) == closure
             && loops_around(assign.syntax())

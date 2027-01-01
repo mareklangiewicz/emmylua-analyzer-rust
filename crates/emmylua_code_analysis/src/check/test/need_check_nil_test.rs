@@ -2437,6 +2437,10 @@ mod test {
                 0,
             ),
             (
+                "t[k] = {}\nfor _ in ipairs(names) do t[k] = same(t[k]) end\nlocal n = #t[k]",
+                0,
+            ),
+            (
                 "t[k] = {}\nfor _ in ipairs(names) do local n = #t[k]\nt[k] = maybe end",
                 1,
             ),
@@ -2447,6 +2451,10 @@ mod test {
             .filter_map(|(body, expected)| {
                 let source = format!(
                     r#"
+                    ---@generic T
+                    ---@param x T
+                    ---@return T
+                    local function same(x) return x end
                     ---@param k string
                     ---@param j string
                     ---@param c boolean
