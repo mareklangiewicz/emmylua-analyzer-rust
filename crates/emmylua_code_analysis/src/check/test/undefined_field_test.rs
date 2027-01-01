@@ -2511,6 +2511,47 @@ fn a_guarded_read_of_an_open_owner_is_not_undefined() {
             return function(c, d) if c.root then c = d print(c.root) end end",
             2,
         ),
+        // A guard outside a loop holds in its body, unless the loop writes what it read.
+        (
+            "---@param c guarded.Missing
+            return function(c) if c.root then for i = 1, 3 do print(i, c.root) end end end",
+            1,
+        ),
+        (
+            "---@param c guarded.Missing
+            return function(c)
+                if not c.root then return end
+                for i = 1, 3 do
+                    for _, v in ipairs({ i }) do
+                        if v == 2 then goto continue end
+                        print(c.root)
+                        ::continue::
+                    end
+                end
+            end",
+            1,
+        ),
+        (
+            "---@param c guarded.Missing
+            ---@param d guarded.Missing
+            return function(c, d)
+                if c.root then for i = 1, 3 do print(i, c.root) c = d end end
+            end",
+            2,
+        ),
+        (
+            "---@param c guarded.Missing
+            ---@param d guarded.Missing
+            return function(c, d)
+                if c.root then
+                    for _ = 1, 3 do
+                        for i = 1, 3 do print(i, c.root) end
+                        c = d
+                    end
+                end
+            end",
+            2,
+        ),
     ] {
         let diags = check_source(&format!("{decls}\n{body}"));
         expect_that!(
