@@ -2552,6 +2552,59 @@ fn a_guarded_read_of_an_open_owner_is_not_undefined() {
             end",
             2,
         ),
+        // Every kind of loop may run its write before the read.
+        (
+            "---@param c guarded.Missing
+            ---@param d guarded.Missing
+            return function(c, d, k) if c.root then while k() do print(c.root) c = d end end end",
+            2,
+        ),
+        (
+            "---@param c guarded.Missing
+            ---@param d guarded.Missing
+            return function(c, d, k) if c.root then repeat print(c.root) c = d until k() end end",
+            2,
+        ),
+        (
+            "---@param c guarded.Missing
+            ---@param d guarded.Missing
+            return function(c, d)
+                if c.root then for _ in ipairs({ 1 }) do print(c.root) c = d end end
+            end",
+            2,
+        ),
+        // A write in a loop around the guard too, one that ended before it, or one of another
+        // function does not come between the guard and the read.
+        (
+            "---@param c guarded.Missing
+            ---@param d guarded.Missing
+            return function(c, d)
+                while d ~= c do
+                    if c.root then for i = 1, 3 do print(i, c.root) end end
+                    c = d
+                end
+            end",
+            1,
+        ),
+        (
+            "---@param c guarded.Missing
+            ---@param d guarded.Missing
+            return function(c, d)
+                for _ = 1, 3 do c = d end
+                if c.root then for i = 1, 3 do print(i, c.root) end end
+            end",
+            1,
+        ),
+        (
+            "---@param c guarded.Missing
+            ---@param d guarded.Missing
+            return function(c, d)
+                local function swap() for _ = 1, 3 do c = d end end
+                if c.root then for i = 1, 3 do print(i, c.root) end end
+                return swap
+            end",
+            1,
+        ),
         // A `break` leaves before the write, which an earlier iteration may have run.
         (
             "---@param c guarded.Missing

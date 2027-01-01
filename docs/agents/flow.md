@@ -23,8 +23,8 @@ An `IndexExpr` read is not one query. The read layer (IndexExpr arm, flow.rs) pi
 Every exit passes through `guarded_index_type` (the `guarded` closure, fork 8f94b3fe; on main only
 the tail does).
 Its walk (`guarded_on_all_paths`) is the only one a member with no id gets (a field of an inline `{ x: T }`).
-A loop on the way stops it only when a loop that may run before the read writes the access (`loops_write`).
-Each path back ends at the first guard that settles it (not nil, or `type(t.x) == 'name'`). `type(t.x) ~= 'name'`
+Each path back ends at the first guard that settles it, unless a loop between that guard and the read writes the
+access (`loop_writes_since`: the graph has no back edge in the walk, so positions decide) (not nil, or `type(t.x) == 'name'`). `type(t.x) ~= 'name'`
 only refines the path, since a nil it leaves may be gone by an earlier guard, and it proves no presence for
 `LocalTableFlow` (#136).
 

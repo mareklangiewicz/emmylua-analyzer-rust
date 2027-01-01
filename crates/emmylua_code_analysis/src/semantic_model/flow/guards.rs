@@ -39,9 +39,9 @@ pub(super) struct PathProofs<G, A> {
 }
 
 /// Each incoming path must reach a guard (or an establishing assignment) in the same function
-/// before a goto boundary or entry point; a loop stops the walk only when [`loops_write`]. `guard`
-/// says what a condition proves on its branch (`None`: it is no guard); callers decide which
-/// assignments are safe. A path that gets no further after a refining guard is proven by what
+/// before a goto boundary or entry point, and no loop after it may write the access
+/// ([`loop_writes_since`]). `guard` says what a condition proves on its branch (`None`: it is no
+/// guard); callers decide which assignments are safe. A path that gets no further after a refining guard is proven by what
 /// refined it: that guard is nearer to the read than whatever stopped the walk. A branch that never
 /// reaches the read counts for nothing.
 pub(super) fn guarded_on_all_paths<G: Clone, A>(
@@ -60,7 +60,6 @@ pub(super) fn guarded_on_all_paths<G: Clone, A>(
     // A node, and the conditions that refined the value between it and the read.
     let mut pending = vec![(tree.get_flow_id_at(offset)?, Vec::<(FlowId, G)>::new())];
     let mut visited = HashSet::new();
-    let mut written_in_loop = None;
     while let Some((current, mut refined)) = pending.pop() {
         let refined_at: Vec<FlowId> = refined.iter().map(|(flow, _)| *flow).collect();
         if !visited.insert((current, refined_at)) {
@@ -75,6 +74,17 @@ pub(super) fn guarded_on_all_paths<G: Clone, A>(
                     if !ptr.get_syntax_id().get_range().contains(offset) =>
                 {
                     if let AssignStep::Established(proof) = check_assignment(&tree, current)? {
+                        let since = ptr.get_syntax_id().get_range().start();
+                        if loop_writes_since(
+                            model,
+                            &tree,
+                            index,
+                            offset,
+                            since,
+                            &mut check_assignment,
+                        ) {
+                            return None;
+                        }
                         let refined = std::mem::take(&mut refined);
                         proofs.assigned.push((proof, proven(refined).collect()));
                         return Some(Vec::new());
@@ -98,7 +108,21 @@ pub(super) fn guarded_on_all_paths<G: Clone, A>(
                     if LuaClosureId::from_node(cond.syntax()) != closure {
                         return None;
                     }
-                    match guard(cond, matches!(node.kind, FlowNodeKind::TrueCondition(_))) {
+                    let since = cond.get_position();
+                    let step = guard(cond, matches!(node.kind, FlowNodeKind::TrueCondition(_)));
+                    if step.is_some()
+                        && loop_writes_since(
+                            model,
+                            &tree,
+                            index,
+                            offset,
+                            since,
+                            &mut check_assignment,
+                        )
+                    {
+                        return None;
+                    }
+                    match step {
                         Some(GuardStep::Settles(proof)) => {
                             let refined = std::mem::take(&mut refined);
                             proofs.guards.push(proven(refined).chain([proof]).collect());
@@ -111,14 +135,6 @@ pub(super) fn guarded_on_all_paths<G: Clone, A>(
                             refined.push((current, proof))
                         }
                         Some(GuardStep::Refines(_)) | None => {}
-                    }
-                }
-                FlowNodeKind::LoopLabel => {
-                    let written = *written_in_loop.get_or_insert_with(|| {
-                        loops_write(model, &tree, index, offset, &mut check_assignment)
-                    });
-                    if written {
-                        return None;
                     }
                 }
                 FlowNodeKind::Start | FlowNodeKind::NamedLabel(_) => return None,
@@ -141,24 +157,30 @@ pub(super) fn guarded_on_all_paths<G: Clone, A>(
     Some(proofs)
 }
 
-/// Whether a loop that may run before the read at `offset` holds an assignment that
+/// Whether a loop that starts between `since` and the read at `offset` holds an assignment that
 /// `check_assignment` does not step over. The graph leads from a loop to its entry alone, so the walk
-/// itself would miss a write further down the body, run in an earlier iteration.
-fn loops_write<A>(
+/// itself misses a write further down the body, run in an earlier iteration, and one before a `break`.
+/// A loop around both places runs `since` again before each read.
+fn loop_writes_since<A>(
     model: &SemanticModel,
     tree: &FlowTree,
     index: &LuaIndexExpr,
     offset: TextSize,
+    since: TextSize,
     mut check_assignment: impl FnMut(&FlowTree, FlowId) -> Option<AssignStep<A>>,
 ) -> bool {
-    let start = LuaClosureId::from_node(index.syntax()).get_range().start();
+    let closure = LuaClosureId::from_node(index.syntax());
     let end = loops_around(index.syntax())
         .last()
         .map_or(offset, |outermost| outermost.get_range().end());
-    tree.assignments_between(start, end).any(|(_, flow)| {
-        let in_loop = flow_assign_stat(model, tree, flow)
-            .is_none_or(|assign| loops_around(assign.syntax()).next().is_some());
-        in_loop && !matches!(check_assignment(tree, flow), Some(AssignStep::Continue))
+    tree.assignments_between(since, end).any(|(_, flow)| {
+        let Some(assign) = flow_assign_stat(model, tree, flow) else {
+            return true;
+        };
+        LuaClosureId::from_node(assign.syntax()) == closure
+            && loops_around(assign.syntax())
+                .any(|outer| (since..offset).contains(&outer.get_position()))
+            && !matches!(check_assignment(tree, flow), Some(AssignStep::Continue))
     })
 }
 
