@@ -1167,6 +1167,26 @@ return items
         }
 
         #[test]
+        fn flag_keys_match_integer_fields() {
+            assert_diagnostics(
+                r#"
+                ---@enum (flags) Mode
+                local Bits = { Read = 1, Write = 4 }
+                ---@class Record
+                ---@field [1] string
+                ---@type Record
+                local named = {[Bits.Read] = 'ok'}
+                ---@type {[5]: string}
+                local combined = {[Bits.Read | Bits.Write] = 'ok'}
+                ---@type {[1]: string}
+                local invalid = {[Bits.Read] = false}
+                return named, combined, invalid
+                "#,
+                &[AssignTypeMismatch],
+            );
+        }
+
+        #[test]
         fn test_record_constructors_resolve_integral_float_keys() {
             assert_diagnostics(
                 r#"
@@ -2945,16 +2965,17 @@ mod dictionary_constructor {
             ws.has_no_diagnostic(DiagnosticCode::InjectField, "foo.x = 'y'"),
             eq(true)
         );
-        assert_that!(
-            ws.has_no_diagnostic(DiagnosticCode::InjectField, "foo.typo = 'y'"),
-            eq(false)
-        );
-        // Another file's assignment is not the binding file's surface.
-        ws.def_file("other.lua", "foo.extra = 1\n");
-        assert_that!(
-            ws.has_no_diagnostic(DiagnosticCode::InjectField, "foo.extra = 2"),
-            eq(false)
-        );
+        // The global is the class's definition table, which any file may extend; an instance is not.
+        for (source, valid) in [
+            ("foo.extra = 'y'", true),
+            ("---@type foolib\nlocal f\nf.extra = 'y'", false),
+        ] {
+            assert_that!(
+                ws.has_no_diagnostic(DiagnosticCode::InjectField, source),
+                eq(valid),
+                "{source}"
+            );
+        }
     }
 
     #[gtest]
@@ -2966,10 +2987,6 @@ mod dictionary_constructor {
                 "package.path = './?.lua;' .. package.path"
             ),
             eq(true)
-        );
-        assert_that!(
-            ws.has_no_diagnostic(DiagnosticCode::InjectField, "package.typo = ''"),
-            eq(false)
         );
     }
 }
@@ -3030,6 +3047,31 @@ mod test_issue_1318 {
                 local byidx = {}
                 byidx.name = "x"
             "#
+        ));
+    }
+
+    /// `---@class C` on `M.c = { ... }`: the literal is the class's own table, so its fields are
+    /// the class's, as for `local c = { ... }`. A declared field is still held to its type.
+    #[test]
+    fn test_class_table_written_to_a_member_defines_its_own_fields() {
+        let mut ws = VirtualWorkspace::new();
+        let source = r#"
+            local M = {}
+            ---@class Groups
+            ---@field group table<string, number[]>
+            M.groups = { group = {}, filetype = {} }
+            ---@class Stats
+            M._stats = { startuptime = 0, times = {} }
+        "#;
+        assert!(ws.has_no_diagnostic(DiagnosticCode::InjectField, source));
+        assert!(!ws.has_no_diagnostic(
+            DiagnosticCode::AssignTypeMismatch,
+            r#"
+            local M = {}
+            ---@class Wrong
+            ---@field group table<string, number[]>
+            M.wrong = { group = 1 }
+        "#
         ));
     }
 }

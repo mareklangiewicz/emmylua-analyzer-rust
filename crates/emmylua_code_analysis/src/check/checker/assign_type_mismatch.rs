@@ -306,7 +306,7 @@ fn is_setmetatable_call(call: &LuaCallExpr) -> bool {
         }
         LuaExpr::IndexExpr(index_expr) => index_expr
             .get_index_name_token()
-            .is_some_and(|name| name.text() == "setmetatable"),
+            .is_some_and(|name| name.get_name_text() == "setmetatable"),
         _ => false,
     })
 }
@@ -348,6 +348,29 @@ fn check_assign(
                 );
             }
             LuaVarExpr::IndexExpr(index_expr) => {
+                // `---@class C` on `M.c = { ... }`: the value is the class's own table, as for a name.
+                if let Some(target) = class_contract_for_owner(semantic_model, stat.get_syntax_id())
+                {
+                    check_class_initializer(context, semantic_model, &target, expr);
+                    continue;
+                }
+                // A computed flag key can have a declared contract without
+                // a distinct member ID. Keep nil writes as table removals.
+                if let Some(ty) = semantic_model
+                    .declared_index_type(index_expr)
+                    .filter(|ty| semantic_model.display_flag_enum(ty).is_some())
+                    .or_else(|| {
+                        semantic_model
+                            .flag_field(index_expr, index_expr.get_position())
+                            .map(|field| field.ty)
+                    })
+                    && !semantic_model
+                        .type_of_expr_at(expr.get_syntax_id(), expr.get_position())
+                        .is_nil()
+                {
+                    check_value_against_target(context, semantic_model, &ty, &expr);
+                    continue;
+                }
                 if let Some(value) = declared_index_value(semantic_model, index_expr) {
                     // Writing nil removes a key, so a key takes `V?`. A table literal is not that
                     // nil: held to `V` itself, its failing field is reported, not the whole literal.

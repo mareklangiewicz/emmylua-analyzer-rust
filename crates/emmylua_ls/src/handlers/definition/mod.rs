@@ -36,7 +36,7 @@ pub fn definition(
     position: Position,
 ) -> Option<GotoDefinitionResponse> {
     let model = analysis.semantic_model(file_id);
-    let document = analysis.db.document(file_id)?;
+    let document = analysis.db().document(file_id)?;
     let root = model.chunk()?;
     let position_offset =
         document.get_offset(position.line as usize, position.character as usize)?;
@@ -62,19 +62,19 @@ pub fn definition(
     };
 
     // 1. Label definition (goto / label).
-    if let Some(response) = goto_label::goto_label_definition(&model, &analysis.db, &token) {
+    if let Some(response) = goto_label::goto_label_definition(&model, analysis.db(), &token) {
         return Some(response);
     }
 
     // 2. String token: require module file / string template reference.
     if let Some(string_token) = LuaStringToken::cast(token.clone()) {
         if let Some(response) =
-            goto_module_file::goto_module_file(&analysis.db, file_id, string_token.clone())
+            goto_module_file::goto_module_file(analysis.db(), file_id, string_token.clone())
         {
             return Some(response);
         }
         if let Some(response) =
-            goto_string::goto_str_tpl_ref_definition(&model, &analysis.db, string_token)
+            goto_string::goto_str_tpl_ref_definition(&model, analysis.db(), string_token)
         {
             return Some(response);
         }
@@ -84,7 +84,7 @@ pub fn definition(
     // 2.5 Doc description reference / `@see`.
     if let Some(response) = goto_def_definition::goto_doc_definition(
         &model,
-        &analysis.db,
+        analysis.db(),
         &token,
         position_offset,
         &analysis.get_emmyrc(),
@@ -96,7 +96,7 @@ pub fn definition(
     let decl = model
         .find_decl(token.clone().into())
         .or_else(|| union_member_at_token(&model, &token))?;
-    goto_def_definition::goto_def_definition(&model, &analysis.db, &decl, &token)
+    goto_def_definition::goto_def_definition(&model, analysis.db(), &decl, &token)
 }
 
 pub struct DefinitionCapabilities;

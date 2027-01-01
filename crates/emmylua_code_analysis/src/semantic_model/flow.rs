@@ -57,12 +57,25 @@ use crate::semantic_model::infer::vm::{
     binary_type, unary_type, uninitialized_local_reads_nil, widen_const, widen_variadic_const,
 };
 use crate::signature::LuaSignatureId;
+pub(super) use guards::unparenthesized;
 use guards::{
     AssignStep, GuardStep, guarded_on_all_paths, length_bounds, literal_comparison,
-    normalize_condition, unparenthesized,
+    normalize_condition,
 };
 pub(super) use receiver::LocalTableFlow;
 use receiver::{member_type_after_receiver_assignment, receiver_assignment_keeps_value};
+
+/// Maximum nesting of branch-merge expansion while backtracking flow types.
+///
+/// `walk_decl` and `walk_member` recurse once per merge that cannot be skipped
+/// as pure. Long chains of `if` guards would otherwise consume one large stack
+/// frame per guard and overflow the default thread stack. The nesting depth is
+/// carried explicitly as `walk_depth` through the trace helpers (no global or
+/// thread-local state, so independent queries and re-entrant calls stay
+/// isolated). When the budget is exhausted the walk falls back to the
+/// declaration/member base type with the narrowings collected so far instead of
+/// recursing further; the existing memo still keeps the total work polynomial.
+const MAX_FLOW_WALK_DEPTH: usize = 64;
 
 /// Backtracking mode: point queries (within a path) versus branch-merge contributions (unreachable branches do not merge).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -133,7 +146,15 @@ fn type_of_decl_read_at(
     if capture.is_none()
         && let Some(decl_start) = decl_owner_syntax_start(model, decl)
         && tree.latest_decl_assignment(decl, offset).is_none()
-        && !tree.has_flow_event_between(decl_start, offset, true)
+        && (!tree.has_flow_event_between(decl_start, offset, true)
+            || (tree.is_straight_line_prefix(offset)
+                && model.file_facts().is_some_and(|facts| {
+                    facts
+                        .decl_by_id(decl)
+                        .and_then(|info| info.owner_syntax)
+                        .and_then(|owner| facts.type_def_by_owner_syntax(owner))
+                        .is_some_and(|def| def.flags.enum_flags)
+                })))
     {
         #[cfg(test)]
         flow_metrics::record_fast_decl_hit();
@@ -160,6 +181,7 @@ fn type_of_decl_read_at(
         TraceMode::Point,
         &mut visited,
         &mut path,
+        0,
     )
     .unwrap_or_else(fallback);
     widen_if_loop_carried(model, &tree, decl, offset, ty)
@@ -202,16 +224,71 @@ fn widen_if_loop_carried(
     }
     // A local declared inside the loop is a new one on every pass: its writes do not carry.
     let decl_start = decl_owner_syntax_start(model, decl);
-    let carries =
-        decl_write_sites(model, tree, decl, &root)
-            .loops
-            .iter()
-            .any(|(closure, range)| {
-                *closure == read_closure
-                    && decl_start.is_none_or(|start| !range.contains(start))
-                    && (range.contains(offset) || range.end() <= offset)
-            });
-    if carries { widen_loop_carried(ty) } else { ty }
+    let carrying: Vec<rowan::TextRange> = decl_write_sites(model, tree, decl, &root)
+        .loops
+        .iter()
+        .filter(|(closure, range)| {
+            *closure == read_closure
+                && decl_start.is_none_or(|start| !range.contains(start))
+                && (range.contains(offset) || range.end() <= offset)
+        })
+        .map(|(_, range)| *range)
+        .collect();
+    if carrying.is_empty()
+        // A flag enum's constant is not its enum, so losing a proved one reports (#1466's masks).
+        || (matches!(ty, LuaType::FlagConst(..))
+            && equality_guard_before(model, tree, decl, offset, &ty).is_some_and(|guard| {
+                carrying.iter().all(|range| range.start() < guard)
+                    && closure_around(&root, guard) == Some(read_closure)
+            }))
+    {
+        return ty;
+    }
+    widen_loop_carried(ty)
+}
+
+/// Where the `decl == value` test is that every path to `offset` passes, with no write of
+/// `decl` and no merge after it: such a test holds on every pass of a loop around both.
+fn equality_guard_before(
+    model: &SemanticModel,
+    tree: &FlowTree,
+    decl: &SemanticId,
+    offset: TextSize,
+    value: &LuaType,
+) -> Option<TextSize> {
+    let start = tree.get_flow_id_at(offset)?;
+    let mut flow_id = skip_own_decl_assign(decl, tree, start, offset);
+    let syntax = model.syntax_tree()?;
+    let root = syntax.get_chunk_node();
+    loop {
+        let node = tree.get_flow_node(flow_id)?;
+        match &node.kind {
+            FlowNodeKind::TrueCondition(ptr) => {
+                let condition = ptr.to_node(&root)?;
+                if let Some(Narrowing::EqualLiteral(tested)) =
+                    direct_narrow_condition(model, decl, &condition, false)
+                {
+                    return tested
+                        .same_integer_value(value)
+                        .then(|| condition.get_range().start());
+                }
+            }
+            FlowNodeKind::FalseCondition(_) | FlowNodeKind::CallExprStat(_) => {}
+            FlowNodeKind::Assignment(_) | FlowNodeKind::ImplFunc(_) => {
+                let writes = tree.get_flow_effects(flow_id).iter().any(|effect| {
+                    matches!(effect, FlowEffect::AssignDecl { decl: assigned, .. } if assigned == decl)
+                });
+                if writes {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+        let Some(FlowAntecedent::Single(next)) = node.antecedent else {
+            return None;
+        };
+        flow_id = next;
+    }
 }
 
 /// A value's kind, standing in for the writes a read cannot see. It must not be narrower than the
@@ -367,6 +444,7 @@ pub fn type_of_decl_at_flow_id(model: &SemanticModel, decl: &SemanticId, start: 
         TraceMode::Point,
         &mut visited,
         &mut path,
+        0,
     )
     .unwrap_or_else(fallback)
 }
@@ -385,8 +463,17 @@ pub fn type_of_member_at_flow_id(
     evaluate_member_trace(model, || {
         let mut visited = HashSet::new();
         let mut path = PathState::default();
-        trace_member(model, member, None, &tree, start, &mut visited, &mut path)
-            .map(|ty| ty.unwrap_or_else(fallback))
+        trace_member(
+            model,
+            member,
+            None,
+            &tree,
+            start,
+            &mut visited,
+            &mut path,
+            0,
+        )
+        .map(|ty| ty.unwrap_or_else(fallback))
     })
 }
 
@@ -437,6 +524,7 @@ fn type_of_decl_assign_contract_at(
         TraceMode::Point,
         &mut visited,
         &mut path,
+        0,
     )
     .unwrap_or_else(fallback)
 }
@@ -472,6 +560,7 @@ pub(super) fn original_decl_signatures_at(
         TraceMode::Point,
         &mut HashSet::new(),
         &mut PathState::default(),
+        0,
     );
     #[cfg(test)]
     flow_metrics::record_original_trace_work(
@@ -1058,6 +1147,7 @@ fn member_type_at(
                 assign_flow,
                 &mut visited,
                 &mut path,
+                0,
             )? {
                 #[cfg(test)]
                 flow_metrics::record_fast_member_hit();
@@ -1072,10 +1162,17 @@ fn member_type_at(
         ignore_guards,
         ..PathState::default()
     };
-    Ok(
-        trace_member(model, member, access, &tree, start, &mut visited, &mut path)?
-            .unwrap_or_else(fallback),
-    )
+    Ok(trace_member(
+        model,
+        member,
+        access,
+        &tree,
+        start,
+        &mut visited,
+        &mut path,
+        0,
+    )?
+    .unwrap_or_else(fallback))
 }
 
 fn runtime_member_matches_use(facts: &FileFacts, member: &Member, usage: &MemberUse) -> bool {
@@ -1200,6 +1297,7 @@ pub fn type_of_decl_before_at(
         TraceMode::Point,
         &mut visited,
         &mut path,
+        0,
     )
     .unwrap_or_else(fallback)
 }
@@ -1231,6 +1329,7 @@ pub fn type_of_member_before_at(
             node.antecedent.as_ref(),
             &mut visited,
             &mut path,
+            0,
         )
         .map(|ty| ty.unwrap_or_else(fallback))
     })
@@ -1268,6 +1367,30 @@ pub(super) fn type_of_expr_at_node(
             if let Some(ty) = array::last_element_type(model, index_expr, offset) {
                 return Ok(apply_casts(ty));
             }
+            if let Some(field) = model.flag_field(index_expr, offset) {
+                let Some(write) = field.write else {
+                    return Ok(apply_casts(field.ty));
+                };
+                let value = if let Some(tree) = model.flow_tree()
+                    && tree.is_straight_line_prefix(offset)
+                    && let Some((_, start)) = tree.latest_member_assignment(&write, offset)
+                {
+                    trace_member(
+                        model,
+                        &field.member,
+                        Some(index_expr),
+                        &tree,
+                        skip_own_member_assign(&write, &tree, start, offset),
+                        &mut HashSet::new(),
+                        &mut PathState::default(),
+                        0,
+                    )?
+                    .unwrap_or_else(|| field.ty.clone())
+                } else {
+                    member_type_at(model, &field.member, Some(index_expr), offset, false)?
+                };
+                return Ok(apply_casts(assigned_flag_type(model, value, &field.ty)));
+            }
             if let Some(resolved) = model.resolve_member(index_expr)
                 && let Some(member_id) = resolved
                     .member_id
@@ -1286,6 +1409,7 @@ pub(super) fn type_of_expr_at_node(
                         skip_own_member_assign(&member_id, &flow_tree, flow_id, offset),
                         &mut HashSet::new(),
                         &mut PathState::default(),
+                        0,
                     )?;
                     match traced {
                         Some(ty) => ty,
@@ -1337,6 +1461,16 @@ pub(super) fn type_of_expr_at_node(
                     && let LuaExpr::NameExpr(_) = &prefix
                 {
                     let prefix_ty = model.type_of_expr_at(prefix.get_syntax_id(), offset);
+                    if member_ty.as_integer_const().is_some() {
+                        let declared = match &prefix_ty {
+                            LuaType::TableConst(_) => model.member_type(&prefix_ty, &key),
+                            LuaType::Any | LuaType::Table | LuaType::Unknown => None,
+                            _ => model.declared_index_type(index_expr),
+                        };
+                        if let Some(ty) = declared {
+                            member_ty = assigned_flag_type(model, member_ty, &ty);
+                        }
+                    }
                     if matches!(
                         &prefix_ty,
                         LuaType::Ref(_) | LuaType::Def(_) | LuaType::Generic(_)
@@ -1552,7 +1686,13 @@ pub(super) fn type_of_expr_at_node(
             {
                 return Ok(apply_casts(LuaType::Unknown));
             }
-            let result = binary_type(model, op_token.get_op(), &left_ty, &right_ty);
+            let result = binary_type(
+                model,
+                op_token.get_op(),
+                &left_ty,
+                &right_ty,
+                Some((left_expr.get_syntax_id(), right_expr.get_syntax_id())),
+            );
             apply_casts(result)
         }
         _ => apply_casts(model.type_of_expr_node(expr)),
@@ -2726,7 +2866,7 @@ where
 
 /// Expand initializer aliases without inferring types. Each captured member path
 /// must still identify the same object at this occurrence.
-fn stable_access_path(
+pub(super) fn stable_access_path(
     model: &SemanticModel,
     expr: &LuaExpr,
 ) -> Option<(SemanticId, Vec<LuaMemberKey>)> {
@@ -3008,6 +3148,25 @@ fn declared_function_type(
         .then(|| remove_type(frame.base_before.clone(), &LuaType::Nil))
 }
 
+/// A write changes the value, but a valid integer still belongs to the declared
+/// flag enum. Leave invalid values intact so diagnostics can report their bits.
+fn assigned_flag_type(model: &SemanticModel, value: LuaType, declared: &LuaType) -> LuaType {
+    if value.as_integer_const().is_none() && !matches!(value, LuaType::Union(_)) {
+        return value;
+    }
+    let Some(flags) = model.display_flag_enum(declared) else {
+        return value;
+    };
+    let tag = |ty: LuaType| match ty.as_integer_const() {
+        Some(n) if flags.contains(n) => LuaType::FlagConst(flags.id.clone(), n),
+        _ => ty,
+    };
+    match value {
+        LuaType::Union(union) => LuaType::union(union.iter().cloned().map(tag)),
+        ty => tag(ty),
+    }
+}
+
 /// Evaluate one assignment after its predecessor type is known. Both linear
 /// frames and assignments at joins use the same coercion and reachability rules.
 fn apply_decl_assignment(
@@ -3043,6 +3202,7 @@ fn apply_decl_assignment(
         &frame.base_before,
     );
     let value_ty = unknown_assign_keeps_kind(value_ty, &narrowed_before);
+    let value_ty = assigned_flag_type(model, value_ty, &frame.base_before);
     let assign_result = finalize(model, value_ty, &frame.assign_path);
     // When branch-merge backtracking reaches an assignment node, the assignment may itself be in an unreachable branch
     // (e.g. `if always_false() then x = 1 end`). In that case the assignment does not participate in merging;
@@ -3069,6 +3229,7 @@ fn finish_decl_frames(
     mut frames: Vec<DeclTraceFrame>,
     purpose: &DeclTracePurpose,
     mode: TraceMode,
+    walk_depth: usize,
 ) -> Option<LuaType> {
     while let Some(frame) = frames.pop() {
         match frame {
@@ -3082,6 +3243,7 @@ fn finish_decl_frames(
                     TraceMode::MergeBranch,
                     &mut HashSet::new(),
                     &mut PathState::default(),
+                    walk_depth,
                 );
             }
             DeclTraceFrame::FilterSignatures(casts) => {
@@ -3236,11 +3398,14 @@ fn trace_decl(
     mode: TraceMode,
     visited: &mut HashSet<FlowId>,
     path: &mut PathState,
+    walk_depth: usize,
 ) -> Option<LuaType> {
     // Only nodes on a cycle depend on the visited path. Cache the other states
     // so repeated branches do not walk the same history exponentially often.
     if tree.is_in_cycle(flow_id) {
-        return trace_decl_uncached(model, decl, tree, flow_id, purpose, mode, visited, path);
+        return trace_decl_uncached(
+            model, decl, tree, flow_id, purpose, mode, visited, path, walk_depth,
+        );
     }
     // The memo holds the state for an incoming path that carries only correlated narrowings:
     // those must pass through the assignments below, which can drop them, so they are part
@@ -3269,6 +3434,7 @@ fn trace_decl(
             mode,
             visited,
             &mut correlated_path,
+            walk_depth,
         )?;
         return Some(finalize(model, state, &path.for_origin(None)));
     }
@@ -3286,7 +3452,9 @@ fn trace_decl(
         .trace_state
         .insert(key.clone(), cache::CacheEntry::InProgress);
     let revision = model.cache.borrow().revision();
-    let result = trace_decl_uncached(model, decl, tree, flow_id, purpose, mode, visited, path);
+    let result = trace_decl_uncached(
+        model, decl, tree, flow_id, purpose, mode, visited, path, walk_depth,
+    );
     let mut cache = model.cache.borrow_mut();
     let entry = cache::CacheEntry::finish(result.clone(), cache.is_complete(revision));
     cache.trace_state.insert(key, entry);
@@ -3302,6 +3470,7 @@ fn trace_decl_uncached(
     mut mode: TraceMode,
     visited: &mut HashSet<FlowId>,
     path: &mut PathState,
+    walk_depth: usize,
 ) -> Option<LuaType> {
     #[cfg(test)]
     flow_metrics::record_trace_decl_entry();
@@ -3477,6 +3646,7 @@ fn trace_decl_uncached(
                                 TraceMode::Point,
                                 &mut before_visited,
                                 &mut before_path,
+                                walk_depth,
                             )
                             .unwrap_or_else(|| finalize(model, frame.base_before.clone(), path));
                             let (ControlFlow::Break(result) | ControlFlow::Continue(result)) =
@@ -3669,6 +3839,7 @@ fn trace_decl_uncached(
                         mode,
                         visited,
                         path,
+                        walk_depth,
                     );
                 }
                 // When there are already assignment frames on the explicit stack, first use walk_decl to compute the merged "pre-assignment state",
@@ -3682,6 +3853,7 @@ fn trace_decl_uncached(
                     mode,
                     visited,
                     path,
+                    walk_depth,
                 )
                 .unwrap_or_else(|| {
                     finalize(
@@ -3694,7 +3866,9 @@ fn trace_decl_uncached(
             }
         }
     };
-    finish_decl_frames(model, decl, tree, result, frames, purpose, root_mode)
+    finish_decl_frames(
+        model, decl, tree, result, frames, purpose, root_mode, walk_depth,
+    )
 }
 
 /// The `---@type` annotation type on a member declaration/assignment statement (used for assignment fallback).
@@ -3734,6 +3908,7 @@ fn trace_member(
     flow_id: FlowId,
     visited: &mut HashSet<FlowId>,
     path: &mut PathState,
+    walk_depth: usize,
 ) -> MemberTrace {
     if tree.is_in_cycle(flow_id)
         || path
@@ -3741,7 +3916,9 @@ fn trace_member(
             .iter()
             .any(|narrowing| matches!(narrowing, Narrowing::Correlated(_)))
     {
-        return trace_member_uncached(model, member, access, tree, flow_id, visited, path);
+        return trace_member_uncached(
+            model, member, access, tree, flow_id, visited, path, walk_depth,
+        );
     }
     // As in `trace_decl`: the memo holds the state for an empty path, and what the path
     // collected applies to that state. Walking on with it visits both sides of every
@@ -3758,6 +3935,7 @@ fn trace_member(
                 ignore_guards: path.ignore_guards,
                 ..PathState::default()
             },
+            walk_depth,
         )?;
         return Ok(state.map(|ty| finalize(model, ty, path)));
     }
@@ -3783,7 +3961,9 @@ fn trace_member(
         .trace_state
         .insert(key.clone(), cache::CacheEntry::InProgress);
     let revision = model.cache.borrow().revision();
-    let result = trace_member_uncached(model, member, access, tree, flow_id, visited, path);
+    let result = trace_member_uncached(
+        model, member, access, tree, flow_id, visited, path, walk_depth,
+    );
     let mut cache = model.cache.borrow_mut();
     match &result {
         Ok(ty) => {
@@ -3944,6 +4124,7 @@ fn trace_member_uncached(
     flow_id: FlowId,
     visited: &mut HashSet<FlowId>,
     path: &mut PathState,
+    walk_depth: usize,
 ) -> MemberTrace {
     let mut current = flow_id;
     loop {
@@ -4034,6 +4215,7 @@ fn trace_member_uncached(
                     node.antecedent.as_ref(),
                     visited,
                     path,
+                    walk_depth,
                 );
             }
         }
@@ -4043,8 +4225,10 @@ fn trace_member_uncached(
 /// Narrowing kinds.
 #[derive(Clone, Debug)]
 enum Narrowing {
-    /// Replacement: the value is exactly `ty` on this path (type guard / `== literal`).
+    /// A type guard supplies the replacement type directly.
     Replace(LuaType),
+    /// A literal equality must also be possible for the current flag mask.
+    EqualLiteral(LuaType),
     /// Removal: remove the specified component from the base type (false branch of `== literal`).
     Remove(LuaType),
     /// Truthy check: remove false and nil.
@@ -4110,6 +4294,22 @@ fn finalize(model: &SemanticModel, mut base: LuaType, path: &PathState) -> LuaTy
 /// Apply narrowing: replacement returns directly; removal removes components.
 fn apply_narrowing(model: &SemanticModel, mut ty: LuaType, narrowing: &Narrowing) -> LuaType {
     match narrowing {
+        Narrowing::EqualLiteral(literal) => {
+            let Some(flags) = model.display_flag_enum(&ty) else {
+                return literal.clone();
+            };
+            // Narrow only to a known valid value. Otherwise a bad comparison
+            // could add a non-flag literal to the type when branches rejoin.
+            if let Some(n) = literal.as_integer_const()
+                && flags.contains(n)
+            {
+                LuaType::FlagConst(flags.id.clone(), n)
+            } else if literal.is_nil() && model.type_check(literal, &ty) {
+                LuaType::Nil
+            } else {
+                ty
+            }
+        }
         Narrowing::Replace(replacement) => replacement.clone(),
         Narrowing::Remove(removed) => {
             let out = remove_type(ty.clone(), removed);
@@ -4468,6 +4668,7 @@ fn is_const_like(ty: &LuaType) -> bool {
         ty,
         LuaType::IntegerConst(_)
             | LuaType::DocIntegerConst(_)
+            | LuaType::FlagConst(..)
             | LuaType::FloatConst(_)
             | LuaType::StringConst(_)
             | LuaType::DocStringConst(_)
@@ -5247,6 +5448,7 @@ fn widen_consts_to_target(model: &SemanticModel, ty: LuaType, target: &LuaType) 
 /// After generic binding substitution, widen literal constants to their base type (`1` → `integer`).
 fn widen_const_type(ty: LuaType) -> LuaType {
     match ty {
+        LuaType::FlagConst(id, _) => LuaType::Ref(id),
         LuaType::IntegerConst(_) | LuaType::DocIntegerConst(_) => LuaType::Integer,
         LuaType::FloatConst(_) => LuaType::Number,
         LuaType::StringConst(_) | LuaType::DocStringConst(_) => LuaType::String,
@@ -5614,7 +5816,7 @@ fn shrinks_list(
 }
 
 /// Get a local variable's initializer expression (one level only, does not follow alias chains).
-fn local_initializer_expr(
+pub(super) fn local_initializer_expr(
     model: &SemanticModel,
     name_expr: &emmylua_parser::LuaNameExpr,
 ) -> Option<(SemanticId, LuaExpr)> {
@@ -6018,7 +6220,7 @@ fn direct_narrow_member_condition(
     }
     let lit_ty = literal_type(&lit_expr)?;
     Some(if keep_matching {
-        Narrowing::Replace(lit_ty)
+        Narrowing::EqualLiteral(lit_ty)
     } else {
         Narrowing::Remove(lit_ty)
     })
@@ -6536,7 +6738,7 @@ fn direct_narrow_condition(
                 && matches!(&right, LuaExpr::LiteralExpr(lit) if matches!(lit.get_literal(), Some(LuaLiteralToken::Nil(_))))
             {
                 return Some(if op == BinaryOperator::OpEq {
-                    Narrowing::Replace(LuaType::Nil)
+                    Narrowing::EqualLiteral(LuaType::Nil)
                 } else {
                     Narrowing::NotNil
                 });
@@ -6547,7 +6749,7 @@ fn direct_narrow_condition(
                 && matches!(&left, LuaExpr::LiteralExpr(lit) if matches!(lit.get_literal(), Some(LuaLiteralToken::Nil(_))))
             {
                 return Some(if op == BinaryOperator::OpEq {
-                    Narrowing::Replace(LuaType::Nil)
+                    Narrowing::EqualLiteral(LuaType::Nil)
                 } else {
                     Narrowing::NotNil
                 });
@@ -6559,7 +6761,7 @@ fn direct_narrow_condition(
                 && let Some(lit_ty) = literal_type(lit)
             {
                 return Some(if op == BinaryOperator::OpEq {
-                    Narrowing::Replace(lit_ty)
+                    Narrowing::EqualLiteral(lit_ty)
                 } else if op == BinaryOperator::OpNe {
                     Narrowing::Remove(lit_ty)
                 } else {
@@ -6573,7 +6775,7 @@ fn direct_narrow_condition(
                 && let Some(lit_ty) = literal_type(lit)
             {
                 return Some(if op == BinaryOperator::OpEq {
-                    Narrowing::Replace(lit_ty)
+                    Narrowing::EqualLiteral(lit_ty)
                 } else if op == BinaryOperator::OpNe {
                     Narrowing::Remove(lit_ty)
                 } else {
@@ -6614,6 +6816,9 @@ fn direct_narrow_condition(
                                     other_ty,
                                     &LuaType::Nil,
                                 )));
+                            }
+                            if other_ty.as_integer_const().is_some() {
+                                return Some(Narrowing::EqualLiteral(other_ty));
                             }
                             return Some(Narrowing::Replace(other_ty));
                         }
@@ -6779,7 +6984,7 @@ fn direct_narrow_condition_false(
                 {
                     return Some(match op {
                         BinaryOperator::OpEq => Narrowing::NotNil,
-                        BinaryOperator::OpNe => Narrowing::Replace(LuaType::Nil),
+                        BinaryOperator::OpNe => Narrowing::EqualLiteral(LuaType::Nil),
                         _ => return None,
                     });
                 }
@@ -6788,7 +6993,7 @@ fn direct_narrow_condition_false(
                 {
                     return Some(match op {
                         BinaryOperator::OpEq => Narrowing::Remove(lit_ty),
-                        BinaryOperator::OpNe => Narrowing::Replace(lit_ty),
+                        BinaryOperator::OpNe => Narrowing::EqualLiteral(lit_ty),
                         _ => return None,
                     });
                 }
@@ -6800,7 +7005,7 @@ fn direct_narrow_condition_false(
             {
                 return Some(match op {
                     BinaryOperator::OpEq => Narrowing::NotNil,
-                    BinaryOperator::OpNe => Narrowing::Replace(LuaType::Nil),
+                    BinaryOperator::OpNe => Narrowing::EqualLiteral(LuaType::Nil),
                     _ => return None,
                 });
             }
@@ -6812,7 +7017,7 @@ fn direct_narrow_condition_false(
             {
                 return Some(match op {
                     BinaryOperator::OpEq => Narrowing::Remove(lit_ty),
-                    BinaryOperator::OpNe => Narrowing::Replace(lit_ty),
+                    BinaryOperator::OpNe => Narrowing::EqualLiteral(lit_ty),
                     _ => return None,
                 });
             }
@@ -6842,6 +7047,9 @@ fn direct_narrow_condition_false(
                     };
                     if !matches!(other_ty, LuaType::Unknown) {
                         if op == BinaryOperator::OpNe {
+                            if other_ty.as_integer_const().is_some() {
+                                return Some(Narrowing::EqualLiteral(other_ty));
+                            }
                             return Some(Narrowing::Replace(other_ty));
                         }
                         // Similarly, `x == y` false cannot remove y's wide type entirely from x.
@@ -6963,7 +7171,7 @@ fn union_or_unknown(types: Vec<LuaType>) -> LuaType {
 
 /// Whether `component` should be removed by `removed` (including `integer <: number`, literals <: base types).
 fn type_is_removed_by(component: &LuaType, removed: &LuaType) -> bool {
-    if component == removed {
+    if component == removed || component.same_integer_value(removed) {
         return true;
     }
     matches!(
@@ -6972,7 +7180,7 @@ fn type_is_removed_by(component: &LuaType, removed: &LuaType) -> bool {
             LuaType::Integer | LuaType::IntegerConst(_) | LuaType::DocIntegerConst(_),
             LuaType::Number,
         ) | (
-            LuaType::IntegerConst(_) | LuaType::DocIntegerConst(_),
+            LuaType::IntegerConst(_) | LuaType::DocIntegerConst(_) | LuaType::FlagConst(..),
             LuaType::Integer
         ) | (
             LuaType::StringConst(_) | LuaType::DocStringConst(_),
@@ -7027,6 +7235,7 @@ fn is_singleton_value_type(ty: &LuaType) -> bool {
             | LuaType::DocStringConst(_)
             | LuaType::IntegerConst(_)
             | LuaType::DocIntegerConst(_)
+            | LuaType::FlagConst(..)
             | LuaType::BooleanConst(_)
             | LuaType::DocBooleanConst(_)
     )
@@ -7230,8 +7439,24 @@ fn filter_type_by_member_truthiness(
                 continue;
             }
         }
-        // Missing member is equivalent to nil: `obj.missing` is false.
-        let member_ty = model.member_type(&component, key).unwrap_or(LuaType::Nil);
+        let member_ty = match model.member_type(&component, key) {
+            Some(member_ty) => member_ty,
+            // A value without fields (`nil`, a function) is no open table: no member is truthy.
+            None if !model.has_closed_member_surface(&component)
+                && !(component.is_nil()
+                    || component.is_boolean()
+                    || component.is_number()
+                    || component.is_function()) =>
+            {
+                // Open table types may gain the field at runtime; their truthiness
+                // is unknown, so keep the component on both narrowing branches.
+                kept.push(component);
+                continue;
+            }
+            // Missing member on a closed named type is equivalent to nil:
+            // `obj.missing` is false.
+            None => LuaType::Nil,
+        };
         // The true branch keeps a component whose member can be truthy, the false branch one
         // whose member can be falsy (a `boolean` member can be either).
         let possible = if keep_matching {
@@ -7487,13 +7712,27 @@ fn walk_decl(
     mode: TraceMode,
     visited: &mut HashSet<FlowId>,
     path: &mut PathState,
+    walk_depth: usize,
 ) -> Option<LuaType> {
+    if walk_depth >= MAX_FLOW_WALK_DEPTH {
+        // Budget exhausted: stop expanding branches and use the base value
+        // narrowed by the guards collected on this path.
+        return decl_trace_base(model, decl, purpose, path);
+    }
     match antecedent {
         // Backtracked to the start: use the declaration type as the base and apply guards / casts collected on the path.
         None => decl_trace_base(model, decl, purpose, path),
-        Some(FlowAntecedent::Single(next)) => {
-            trace_decl(model, decl, tree, *next, purpose, mode, visited, path)
-        }
+        Some(FlowAntecedent::Single(next)) => trace_decl(
+            model,
+            decl,
+            tree,
+            *next,
+            purpose,
+            mode,
+            visited,
+            path,
+            walk_depth + 1,
+        ),
         Some(FlowAntecedent::Multiple(multi_id)) => {
             // Branch merge: each branch backtracks independently (visited / path must not be shared across branches).
             // Value reads take the union; assignment targets take the intersection — casts unique to one branch do not leak after the merge,
@@ -7507,7 +7746,17 @@ fn walk_decl(
                     .iter()
                     .all(|branch| decl_branch_is_pure(model, tree, decl, purpose, *branch, common))
             {
-                return trace_decl(model, decl, tree, common, purpose, mode, visited, path);
+                return trace_decl(
+                    model,
+                    decl,
+                    tree,
+                    common,
+                    purpose,
+                    mode,
+                    visited,
+                    path,
+                    walk_depth + 1,
+                );
             }
             let mut merged = LuaType::Unknown;
             let branch_mode = TraceMode::MergeBranch;
@@ -7523,6 +7772,7 @@ fn walk_decl(
                     branch_mode,
                     &mut branch_visited,
                     &mut branch_path,
+                    walk_depth + 1,
                 ) {
                     if branch_ty.is_never() {
                         continue;
@@ -7631,13 +7881,26 @@ fn walk_member(
     antecedent: Option<&FlowAntecedent>,
     visited: &mut HashSet<FlowId>,
     path: &mut PathState,
+    walk_depth: usize,
 ) -> MemberTrace {
+    if walk_depth >= MAX_FLOW_WALK_DEPTH {
+        // Budget exhausted: stop expanding branches and use the base member
+        // value narrowed by the casts/guards collected on this path.
+        return Ok(flow_member_value_type(model, member).map(|ty| finalize(model, ty, path)));
+    }
     match antecedent {
         // Backtracked to the start: use the member's declaration type as the base and apply cast widening collected on the path.
         None => Ok(member_entry_type(model, member, access).map(|ty| finalize(model, ty, path))),
-        Some(FlowAntecedent::Single(next)) => {
-            trace_member(model, member, access, tree, *next, visited, path)
-        }
+        Some(FlowAntecedent::Single(next)) => trace_member(
+            model,
+            member,
+            access,
+            tree,
+            *next,
+            visited,
+            path,
+            walk_depth + 1,
+        ),
         Some(FlowAntecedent::Multiple(multi_id)) => {
             let Some(branches) = tree.get_multi_antecedents(*multi_id) else {
                 return Ok(None);
@@ -7647,7 +7910,16 @@ fn walk_member(
                     member_branch_is_pure(model, tree, member, access, *branch, common)
                 })
             {
-                return trace_member(model, member, access, tree, common, visited, path);
+                return trace_member(
+                    model,
+                    member,
+                    access,
+                    tree,
+                    common,
+                    visited,
+                    path,
+                    walk_depth + 1,
+                );
             }
             let mut merged = LuaType::Unknown;
             for branch in live_branches(model, tree, branches) {
@@ -7661,6 +7933,7 @@ fn walk_member(
                     branch,
                     &mut branch_visited,
                     &mut branch_path,
+                    walk_depth + 1,
                 )? {
                     merged = merge_types(merged, branch_ty);
                 }
@@ -7803,12 +8076,12 @@ fn narrow_intersect_types(left: LuaType, right: LuaType) -> LuaType {
             LuaType::Integer
         }
         (
-            LuaType::IntegerConst(_) | LuaType::DocIntegerConst(_),
+            LuaType::IntegerConst(_) | LuaType::DocIntegerConst(_) | LuaType::FlagConst(..),
             LuaType::Integer | LuaType::Number,
         )
         | (
             LuaType::Integer | LuaType::Number,
-            LuaType::IntegerConst(_) | LuaType::DocIntegerConst(_),
+            LuaType::IntegerConst(_) | LuaType::DocIntegerConst(_) | LuaType::FlagConst(..),
         ) => left,
         (LuaType::StringConst(_) | LuaType::DocStringConst(_), LuaType::String)
         | (LuaType::String, LuaType::StringConst(_) | LuaType::DocStringConst(_)) => left,
@@ -7835,7 +8108,11 @@ fn intersect_types(left: LuaType, right: LuaType) -> LuaType {
     };
     let common: Vec<LuaType> = left_components
         .into_iter()
-        .filter(|component| right_components.contains(component))
+        .filter(|component| {
+            right_components
+                .iter()
+                .any(|right| component == right || component.same_integer_value(right))
+        })
         .collect();
     merge_components(common)
 }

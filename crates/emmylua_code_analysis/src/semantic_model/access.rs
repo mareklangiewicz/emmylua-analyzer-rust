@@ -154,7 +154,10 @@ impl<'db> SemanticModel<'db> {
                 .all(|decl| !self.semantic_id_version_visible(decl))
     }
 
-    fn versioned_signature_syntax(&self, id: &SemanticId) -> Option<(FileId, LuaSyntaxId)> {
+    pub(super) fn versioned_signature_syntax(
+        &self,
+        id: &SemanticId,
+    ) -> Option<(FileId, LuaSyntaxId)> {
         match id {
             SemanticId::Decl(key) => {
                 let facts = self.file_facts_of(key.file_id)?;
@@ -570,18 +573,28 @@ impl<'db> SemanticModel<'db> {
         }
         None
     }
-    /// Hover type for assignment target `x = value`: when the right-hand type is known and non-nil,
-    /// show the actual type after assignment (`x = create()` no longer shows the old `T?`).
-    pub(crate) fn assignment_target_value_type(&self, expr: &LuaExpr) -> Option<LuaType> {
-        let LuaExpr::NameExpr(_) = expr else {
-            return None;
-        };
+    pub(super) fn assignment_rhs(expr: &LuaExpr) -> Option<(LuaExpr, usize)> {
         let assign = expr.syntax().parent().and_then(LuaAssignStat::cast)?;
         let (vars, values) = assign.get_var_and_expr_list();
         let idx = vars
             .iter()
             .position(|var| var.to_expr().get_syntax_id() == expr.get_syntax_id())?;
-        let value = values.get(idx)?;
+        let value = values.get(idx).or_else(|| values.last())?;
+        Some((value.clone(), idx.saturating_sub(values.len() - 1)))
+    }
+
+    /// Hover type for assignment target `x = value`: when the right-hand type is known and non-nil,
+    /// show the actual type after assignment (`x = create()` no longer shows the old `T?`).
+    pub fn assignment_target_value_type(&self, expr: &LuaExpr) -> Option<LuaType> {
+        let (value, slot) = Self::assignment_rhs(expr)?;
+        if matches!(expr, LuaExpr::IndexExpr(_)) {
+            return self
+                .type_of_expr_at(value.get_syntax_id(), value.get_position())
+                .get_result_slot_type(slot);
+        }
+        if slot > 0 || !matches!(expr, LuaExpr::NameExpr(_)) {
+            return None;
+        }
         // Pure name references `x = y` keep declaration/literal display (hover still shows `integer` rather than widened `number`);
         // Assignments that clearly produce a new value (calls/constructors) use the RHS type (`x = create()` removes the old `T?`).
         if matches!(value, LuaExpr::NameExpr(_)) {
@@ -611,7 +624,7 @@ impl<'db> SemanticModel<'db> {
             .is_some_and(|def| def.kind == TypeDefKind::Alias)
             && let Some(name) = index_expr.get_index_name_token()
         {
-            let key = LuaMemberKey::Name(name.text().into());
+            let key = LuaMemberKey::Name(name.get_name_text().into());
             return self.member_info(&prefix_ty, &key).map(|info| info.typ);
         }
         let member_type = self.type_of_member(member_id)?;
@@ -798,16 +811,12 @@ impl<'db> SemanticModel<'db> {
             return false;
         }
         components.iter().any(|component| {
-            if matches!(component, LuaType::Nil) {
-                return false;
-            }
-            if let LuaType::Ref(id) | LuaType::Def(id) = component
-                && self.type_def_of(id).is_none()
-            {
-                return false;
-            }
-            // `---@field [string] any` covers the key even without a named member.
-            self.member_type(component, &key).is_none()
+            // Only closed named types have a definite missing member (`nil`).
+            // Table literals / structural table types are open and infer `Unknown`;
+            // an unresolved name placeholder also has no member surface.
+            self.has_closed_member_surface(component)
+                && self.member_type(component, &key).is_none()
+                // `---@field [string] any` covers the key even without a named member.
                 && index_signature_for_key(self, component, &key).is_none()
         })
     }
@@ -1232,7 +1241,12 @@ impl<'db> SemanticModel<'db> {
                 // Class types also consider runtime implementations (`---@class Game` + `local Game = {}` +
                 // `function Game:add()`); enums/aliases only look at the `@field` surface to avoid
                 // treating fields in enum implementations as valid members.
-                let owners = if def.kind == TypeDefKind::Class {
+                // Enum definition tables (`Def`) are runtime tables and expose the
+                // fields of their initializer; enum *values* (`Ref`) only use the
+                // declared `@field` surface.
+                let prefix_is_enum_definition = def.kind == TypeDefKind::Enum
+                    && matches!(prefix_ty, LuaType::Def(prefix_id) if prefix_id == id);
+                let owners = if def.kind == TypeDefKind::Class || prefix_is_enum_definition {
                     self.analysis().resolve_owner_set(def.id.clone())
                 } else {
                     vec![def.id.clone()]
@@ -1285,6 +1299,22 @@ impl<'db> SemanticModel<'db> {
                             ));
                         }
                     }
+                }
+                // Runtime enum tables (`---@enum Name` + `Name = { A = 1 }`) keep their
+                // fields on the table member rather than on the enum type definition.
+                if def.kind == TypeDefKind::Enum
+                    && self.enum_table_receiver_matches(&def, member_use)
+                    && let Some(table_owner) = self.enum_table_owner(&def)
+                    && let Some(member_ref) = self
+                        .members_of_owner_key(&table_owner, &member_use.key)
+                        .first()
+                {
+                    return Some(self.resolved_member(
+                        Some(member_ref.id.clone()),
+                        Some(member_ref.file_id),
+                        owner,
+                        member_use,
+                    ));
                 }
                 // Alias types have no `@field` surface of their own. Resolve through the alias
                 // target so `---@type SomeAlias` values can still find class/table members.
@@ -1477,6 +1507,33 @@ impl<'db> SemanticModel<'db> {
             })
             .cloned()
     }
+
+    /// Whether member access targets the runtime table bound to an enum, rather than
+    /// a value of the enum type (enum values are scalars and own no runtime fields).
+    fn enum_table_receiver_matches(&self, def: &TypeDef, member_use: &MemberUse) -> bool {
+        let Some(receiver) = member_use.receiver.as_ref() else {
+            return false;
+        };
+        if !receiver.keys.is_empty() {
+            return false;
+        }
+        let Some(owner_syntax) = def.owner_syntax else {
+            return false;
+        };
+        let Some(facts) = self.file_facts_of(def.file_id) else {
+            return false;
+        };
+        facts
+            .decls_by_owner_syntax(owner_syntax)
+            .any(|decl| match &receiver.root {
+                root if root == &decl.id => true,
+                SemanticId::Name(name) => {
+                    matches!(decl.kind, DeclKind::Global) && &decl.name == name
+                }
+                _ => false,
+            })
+    }
+
     /// `local M = require("mod")` / `require("mod")` -> module export declaration owner.
     ///
     /// Also follows simple local alias chains (`local N = M`) and parentheses so

@@ -125,7 +125,7 @@ pub(super) fn guarded_on_all_paths<G: Clone, A>(
     Some(proofs)
 }
 
-pub(super) fn unparenthesized(mut expr: LuaExpr) -> Option<LuaExpr> {
+pub(crate) fn unparenthesized(mut expr: LuaExpr) -> Option<LuaExpr> {
     while let LuaExpr::ParenExpr(paren) = expr {
         expr = paren.get_expr()?;
     }

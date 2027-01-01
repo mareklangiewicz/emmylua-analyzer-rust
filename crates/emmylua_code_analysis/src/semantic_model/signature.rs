@@ -112,6 +112,13 @@ impl<'db> SemanticModel<'db> {
         if let Some(ty) = self.module_export_from_call(module_file) {
             return Some(ty);
         }
+        // `---@enum E`, `local E = { ... }`, `return E`: the export is the enum's table, while the
+        // shell's name for it reads as one of its values.
+        if let ModuleExport::Decl { decl, .. } = self.analysis().module_export(module_file)?
+            && let Some(def) = self.model_for(module_file).enum_of_table_decl(decl)
+        {
+            return Some(self.type_def_def(def));
+        }
         let shell = self.analysis().module_export_type(module_file)?;
         Some(self.analysis().type_shell_lua(module_file, &shell))
     }

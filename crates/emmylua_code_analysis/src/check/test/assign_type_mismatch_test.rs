@@ -575,7 +575,9 @@ mod tests {
         for (key, write, accepted) in [
             ("1.0", "", true),
             ("1", "t[1.0] = nil", false),
-            ("'1'", "", false),
+            // A missing key on a table literal is Unknown, not Nil, so a
+            // non-equivalent string key does not produce an assignment mismatch.
+            ("'1'", "", true),
         ] {
             let source = format!(
                 r#"
@@ -4141,7 +4143,8 @@ return t
     /// A member read through a name that resolves to no declaration is `unknown`, not `nil`:
     /// nothing is known about such a type's members. The missing name is `type-not-found`'s, the
     /// read `undefined-field`'s; neither the sink nor a closure returning the read reports it
-    /// again (#83). A declared class's missing member stays `nil`.
+    /// again (#83). A declared class's missing member stays `nil`; a structural table's is
+    /// `unknown` too, since the literal type does not say that it lists every key.
     #[test]
     fn test_member_of_an_unresolved_type_is_unknown_not_nil() {
         let source = r#"
@@ -4190,7 +4193,7 @@ return t
         "#;
         let diags = check_source(source);
         let assign = texts_by_code(source, &diags, DiagnosticCode::AssignTypeMismatch);
-        assert_eq!(assign, vec!["d.kind", "s.kind"], "{diags:#?}");
+        assert_eq!(assign, vec!["d.kind"], "{diags:#?}");
         let param = texts_by_code(source, &diags, DiagnosticCode::ParamTypeMismatch);
         assert!(param.is_empty(), "{diags:#?}");
         let undefined = texts_by_code(source, &diags, DiagnosticCode::UndefinedField);

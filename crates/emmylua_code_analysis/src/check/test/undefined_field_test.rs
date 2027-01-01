@@ -6,6 +6,47 @@ mod test {
     use crate::{DiagnosticCode, VirtualWorkspace};
 
     #[test]
+    fn flag_values_do_not_own_the_runtime_table_fields() {
+        use crate::check::test::{check_source, count_by_code};
+        let diagnostics = check_source(
+            r#"
+            ---@enum (flags) Mode
+            local Bits = { Read = 1 }
+            ---@alias Also Mode
+            ---@param mask Mode
+            ---@param alias Also
+            local function f(mask, alias)
+                return mask.Read, alias.Read, Bits.Read
+            end
+        "#,
+        );
+        assert_eq!(
+            count_by_code(&diagnostics, DiagnosticCode::UndefinedField),
+            2
+        );
+    }
+
+    #[test]
+    fn flag_values_are_numeric_keys() {
+        let mut ws = VirtualWorkspace::new();
+        assert!(ws.has_no_diagnostic(
+            DiagnosticCode::UndefinedField,
+            r#"
+                ---@enum (flags) Mode
+                local Bits = { Read = 1, Write = 4 }
+                ---@param items string[]
+                ---@param names table<integer, string>
+                ---@param numbers table<number, string>
+                ---@param value Mode
+                local function lookup(items, names, numbers, value)
+                    local key = Bits.Read
+                    return items[Bits.Read], names[Bits.Read | Bits.Write], numbers[key], items[value]
+                end
+            "#,
+        ));
+    }
+
+    #[test]
     fn test_1() {
         let mut ws = VirtualWorkspace::new();
         assert!(ws.has_no_diagnostic(
@@ -2063,10 +2104,11 @@ fn test_self_reads_a_field_the_constructor_sets() {
                     wrong.push(format!("reported:\n{}", source(body)));
                 }
             }
-            // A name no constructor sets is still missing, read as a value or into.
+            // A name no constructor sets is still missing, read as a value or into. Only the
+            // module's own table is a closed surface: a key another literal lacks is unknown.
             for body in ["return self.tpyo.x", "return self.tpyo(1)"] {
-                if !reported(&mut ws, &source(body)) {
-                    wrong.push(format!("missing:\n{}", source(body)));
+                if reported(&mut ws, &source(body)) != (module == "A") {
+                    wrong.push(format!("{module} should decide:\n{}", source(body)));
                 }
             }
         }
@@ -2087,4 +2129,312 @@ fn test_self_reads_a_field_the_constructor_sets() {
         wrong.push(format!("missing:\n{source}"));
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n---\n"));
+}
+
+/// `self` in `function M.f()` is `M`, for a nested write and for its read.
+#[test]
+fn test_self_of_a_dot_function_reaches_nested_writes() {
+    use crate::{DiagnosticCode, VirtualWorkspace};
+    let mut ws = VirtualWorkspace::new_with_init_std_lib();
+    for (read, valid) in [
+        ("self.item.sub", true),
+        ("M.item.sub", true),
+        ("self.typo", false),
+    ] {
+        let source = format!(
+            "local M = {{}}\nfunction M.set()\n  self.item = {{ value = 1 }}\n  self.item.sub = 2\nend\n\
+             function M.get()\n  return {read}\nend\nreturn M"
+        );
+        assert_eq!(
+            ws.has_no_diagnostic(DiagnosticCode::UndefinedField, &source),
+            valid,
+            "{read}"
+        );
+    }
+}
+
+#[test]
+fn enum_table_defined_by_generic_constructor_in_other_file() {
+    use crate::{DiagnosticCode, VirtualWorkspace};
+
+    let mut ws = VirtualWorkspace::new();
+    ws.def_file(
+        "helper.lua",
+        r#"---@generic T
+---@param input T
+---@return T
+function identity(input)
+end
+"#,
+    );
+    assert!(
+        ws.has_no_diagnostic(
+            DiagnosticCode::UndefinedField,
+            r#"---@enum Kind
+local Kind = identity {
+    first = 123,
+}
+local value = Kind.first
+"#
+        ),
+        "enum fields declared in another file must be resolvable"
+    );
+}
+
+#[test]
+fn enum_table_defined_by_generic_constructor_in_same_file() {
+    use crate::{DiagnosticCode, VirtualWorkspace};
+
+    let mut ws = VirtualWorkspace::new();
+    assert!(
+        ws.has_no_diagnostic(
+            DiagnosticCode::UndefinedField,
+            r#"---@generic T
+---@param input T
+---@return T
+function identity(input)
+end
+---@enum Kind
+local Kind = identity {
+    first = 123,
+}
+local value = Kind.first
+"#
+        ),
+        "enum fields declared in the same file must be resolvable"
+    );
+}
+
+#[test]
+fn global_enum_table_defined_by_generic_constructor_in_other_file() {
+    use crate::{DiagnosticCode, VirtualWorkspace};
+
+    let mut ws = VirtualWorkspace::new();
+    ws.def_file(
+        "constants.lua",
+        r#"---@generic T
+---@param input T
+---@return T
+function identity(input)
+end
+---@enum Kind
+Kind = identity {
+    first = 1,
+}
+"#,
+    );
+    assert!(
+        ws.has_no_diagnostic(DiagnosticCode::UndefinedField, "local value = Kind.first\n"),
+        "global enum fields declared in another file must be resolvable"
+    );
+}
+
+#[test]
+fn required_table_field_keeps_value_type_in_call_argument() {
+    use crate::{DiagnosticCode, VirtualWorkspace};
+
+    let mut ws = VirtualWorkspace::new();
+    ws.def_file(
+        "module.lua",
+        r#"local data = {
+    first = 1,
+    second = 2,
+}
+return data
+"#,
+    );
+    assert!(
+        ws.has_no_diagnostic(
+            DiagnosticCode::ParamTypeMismatch,
+            r#"local data = require("module")
+---@param a integer
+---@param b integer
+local function take(a, b)
+end
+take(data.first, data.second)
+"#
+        ),
+        "module table fields must keep their integer type as call arguments"
+    );
+}
+
+#[test]
+fn class_definition_table_allows_cross_file_field_definition() {
+    use crate::{DiagnosticCode, VirtualWorkspace};
+
+    let mut ws = VirtualWorkspace::new();
+    ws.def_file(
+        "defs.lua",
+        r#"---@class Sample
+sample = {}
+sample.first = 1
+"#,
+    );
+    assert!(
+        ws.has_no_diagnostic(DiagnosticCode::InjectField, "sample.second = 2\n"),
+        "a class definition table may gain fields from another file"
+    );
+}
+
+#[test]
+fn function_returned_class_reference_rejects_new_field() {
+    use crate::{DiagnosticCode, VirtualWorkspace};
+
+    let mut ws = VirtualWorkspace::new();
+    assert!(
+        !ws.has_no_diagnostic(
+            DiagnosticCode::InjectField,
+            r#"---@class Sample
+---@return Sample
+local function make()
+end
+local value = make()
+value.extra = 1
+"#
+        ),
+        "a function-returned class reference must not gain new fields"
+    );
+}
+
+#[test]
+fn inferred_function_return_of_class_table_is_a_reference() {
+    use crate::{DiagnosticCode, VirtualWorkspace};
+
+    let mut ws = VirtualWorkspace::new();
+    assert!(
+        !ws.has_no_diagnostic(
+            DiagnosticCode::InjectField,
+            r#"---@class Sample
+local sample = {}
+sample.first = 1
+local function make()
+    return sample
+end
+local value = make()
+value.extra = 2
+"#
+        ),
+        "returning a class definition table through a function produces a reference"
+    );
+}
+
+#[test]
+fn enum_definition_table_members_resolve_across_files() {
+    use crate::{LuaType, VirtualWorkspace};
+
+    for (helper, definition) in [
+        ("", "---@enum Choice\nchoice = { first = 13 }\n"),
+        (
+            "---@generic T\n---@param entries T\n---@return T\nfunction makeEnum(entries) end\n",
+            "---@enum Choice\nchoice = makeEnum { first = 13 }\n",
+        ),
+        (
+            "function makeEnum(entries) end\n",
+            "---@enum Choice\nchoice = makeEnum { first = 13 }\n",
+        ),
+    ] {
+        let mut ws = VirtualWorkspace::new();
+        if !helper.is_empty() {
+            ws.def_file("helper.lua", helper);
+        }
+        ws.def_file("defs.lua", definition);
+        let ty = ws.expr_ty("choice.first");
+        assert!(
+            matches!(ty, LuaType::IntegerConst(13)),
+            "enum definition table member must resolve across files: {definition}: {ty:?}"
+        );
+    }
+}
+
+#[test]
+fn member_assigned_enum_and_class_definition_fields_resolve() {
+    use crate::{LuaType, VirtualWorkspace};
+
+    let mut ws = VirtualWorkspace::new();
+    ws.def(
+        r#"local registry = {}
+---@enum Choice
+registry.Choice = {
+    first = 13,
+}
+---@class Entry
+registry.Entry = {
+    name = "entry",
+}
+enum_value = registry.Choice.first
+class_field = registry.Entry.name
+"#,
+    );
+    assert_eq!(ws.expr_ty("enum_value"), LuaType::IntegerConst(13));
+    assert!(matches!(ws.expr_ty("class_field"), LuaType::StringConst(_)));
+}
+
+/// An enum's table exported through a module field is the same table in the requiring file,
+/// whether the literal is the initializer or a call's argument.
+#[test]
+fn enum_table_members_resolve_through_a_module_field() {
+    use crate::{DiagnosticCode, VirtualWorkspace};
+
+    for initializer in [
+        "{ LOCAL = 1, COMMIT = 2 }",
+        "enum { LOCAL = 1, COMMIT = 2 }",
+    ] {
+        let mut ws = VirtualWorkspace::new();
+        ws.def_file(
+            "rev.lua",
+            &format!(
+                r#"
+---@generic T
+---@param t T
+---@return T
+local function enum(t) return t end
+local M = {{}}
+---@enum RevType
+local RevType = {initializer}
+M.RevType = RevType
+---@param rev RevType
+function M.take(rev) return rev end
+return M
+"#
+            ),
+        );
+        assert!(
+            ws.has_no_diagnostic(
+                DiagnosticCode::UndefinedField,
+                r#"
+local RevType = require('rev').RevType
+local rev = require('rev')
+local a = RevType.COMMIT
+local b = rev.RevType.LOCAL
+rev.take(a)
+"#
+            ),
+            "{initializer}"
+        );
+        // The module that returns the table itself, and one that holds it in a table field.
+        ws.def_file(
+            "direct.lua",
+            &format!("local function enum(t) return t end\n---@enum Direct\nlocal D = {initializer}\nreturn D"),
+        );
+        ws.def_file(
+            "field.lua",
+            "local R = require('rev').RevType\nreturn { nested = R }",
+        );
+        assert!(
+            ws.has_no_diagnostic(
+                DiagnosticCode::UndefinedField,
+                "local a = require('direct').COMMIT\nlocal D = require('direct')\nlocal b = D.LOCAL\nlocal c = require('field').nested.LOCAL",
+            ),
+            "{initializer}: direct and nested"
+        );
+        for missing in [
+            "local RevType = require('rev').RevType\nlocal a = RevType.STAGE",
+            "---@type RevType\nlocal value\nlocal a = value.COMMIT",
+        ] {
+            assert!(
+                !ws.has_no_diagnostic(DiagnosticCode::UndefinedField, missing),
+                "{initializer}: {missing}"
+            );
+        }
+    }
 }

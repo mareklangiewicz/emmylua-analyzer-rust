@@ -4,7 +4,7 @@ use emmylua_code_analysis::{
     DeclKind, FileId, LuaAliasCallKind, LuaFunctionType, LuaGenericType, LuaMemberKey, LuaType,
     LuaTypeDeclId, MemberInfo, SemanticId, SemanticModel, TypeDef, TypeDefKind,
 };
-use emmylua_parser::{LuaAstNode, LuaAstToken, LuaIndexExpr, LuaStringToken};
+use emmylua_parser::{LuaAstNode, LuaAstToken, LuaIndexExpr, LuaLexer, LuaStringToken};
 use lsp_types::{CompletionItem, CompletionItemKind, CompletionItemLabelDetails, InsertTextFormat};
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -101,8 +101,10 @@ fn complete_provider(builder: &mut CompletionBuilder) -> Option<()> {
     };
     let _ = prefix_expr;
 
-    // Enums are value sets, so do not offer member-access completion (old `enum_variable_is_param` semantics).
-    if let LuaType::Ref(type_id) | LuaType::Def(type_id) = &prefix_type
+    // Enum *references* are value sets, so do not offer member-access completion
+    // (old `enum_variable_is_param` semantics). The enum definition table itself
+    // (`Def`) is a runtime table and offers its members.
+    if let LuaType::Ref(type_id) = &prefix_type
         && builder
             .semantic_model
             .type_def_of(type_id)
@@ -538,6 +540,16 @@ fn add_member_completion(
     status: CompletionTriggerStatus,
 ) -> Option<()> {
     let member_key = &info.key;
+    // The enum table can contain numeric keys, keywords and quoted names.
+    // After a dot only offer fields that can be inserted as bare Lua names.
+    if status == CompletionTriggerStatus::Dot
+        && matches!(info.typ, LuaType::FlagConst(..))
+        && !member_key.name().is_some_and(|name| {
+            name.is_ascii() && LuaLexer::is_identifier(name, Default::default())
+        })
+    {
+        return Some(());
+    }
     let mut can_add_snippet = true;
     let index_alias = matches!(member_key, LuaMemberKey::Integer(_))
         .then(|| index_alias_name(builder, info.file_id))
@@ -573,7 +585,7 @@ fn add_member_completion(
     // Prefix filtering: `T.pa<??>` only keeps members starting with the current partial name.
     let partial = builder.partial_name();
     if !partial.is_empty() && !label.starts_with(&partial) {
-        return None;
+        return matches!(info.typ, LuaType::FlagConst(..)).then_some(());
     }
 
     let raw_typ = &info.typ;
@@ -618,6 +630,7 @@ fn add_member_completion(
             return None;
         };
         CompletionData {
+            revision: builder.semantic_model.revision(),
             field_id: builder.semantic_model.file_id().id,
             trigger_offset: Some(builder.position_offset.into()),
             typ: CompletionDataType::Member {
@@ -709,6 +722,7 @@ fn add_member_overloads(
                 return None;
             };
             CompletionData {
+                revision: builder.semantic_model.revision(),
                 field_id: builder.semantic_model.file_id().id,
                 trigger_offset: Some(builder.position_offset.into()),
                 typ: CompletionDataType::Member {

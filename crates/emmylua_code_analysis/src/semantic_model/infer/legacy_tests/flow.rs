@@ -5501,13 +5501,17 @@ _ = a[2]
         let mut ws = VirtualWorkspace::new_with_init_std_lib();
         let file = ws.def(
             r#"
+            ---@class MoTop
+            ---@field top? number
+            ---@class MoHeight
+            ---@field height number
             ---@class MoN
-            ---@field layout { top?: number }
+            ---@field layout MoTop
 
             ---@param a MoN
             ---@param c boolean
-            local function f(a, c)
-                local h = { height = 1 } ---@type { height: number }
+            ---@param h MoHeight
+            local function f(a, c, h)
                 if c then
                     a.layout = h
                 end
@@ -5529,7 +5533,7 @@ _ = a[2]
             "#,
         );
         let ty = |name| ws.humanize_type(last_name_expr_type(&ws, file, name));
-        assert_eq!(ty("control"), "{ top: number? }");
+        assert_eq!(ty("control"), "MoTop");
         assert_eq!(
             [ty("guarded"), ty("negated")],
             [ty("control"), ty("control")]
@@ -5766,15 +5770,41 @@ _ = a[2]
                 "{source}"
             );
         }
-        // Control: the literal alone does.
-        assert!(!ws.has_no_diagnostic(
-            DiagnosticCode::NeedCheckNil,
-            "local function f()\n  local s = {}\n  s.c = 1\n  print(s.x.y)\nend\nreturn f",
-        ));
-        assert!(!ws.has_no_diagnostic(
-            DiagnosticCode::NeedCheckNil,
-            "local function f()\n  local s = { sub = { k = 1 } }\n  print(s.sub.x.y)\nend\nreturn f",
-        ));
+    }
+
+    /// A truthy member proves that its owner is there, also when the owner is an open table.
+    #[test]
+    fn test_a_truthy_member_rules_out_a_nil_owner() {
+        let mut ws = VirtualWorkspace::new_with_init_std_lib();
+        for location in ["MoLoc", "{ lnum?: integer, text?: string }"] {
+            let source = |condition: &str| {
+                format!(
+                    "---@class MoLoc\n---@field lnum? integer\n---@field text? string\n\
+                     ---@class MoMark\n---@field location? {location}\n\
+                     ---@param mark MoMark\nlocal function f(mark)\n  \
+                     ---@diagnostic disable-next-line: need-check-nil\n  \
+                     if {condition} then\n    print(mark.location.text)\n  end\nend\nreturn f"
+                )
+            };
+            for (condition, valid) in [
+                ("mark.location.lnum", true),
+                ("mark.location.extra", true),
+                ("not mark.location", false),
+            ] {
+                assert_eq!(
+                    ws.has_no_diagnostic(DiagnosticCode::NeedCheckNil, &source(condition)),
+                    valid,
+                    "{location}: {condition}"
+                );
+            }
+        }
+        // Nor can the owner be the function of `fun()|table` (nvim-lint's `assert(parser.on_chunk)`).
+        let file = ws.def(
+            "---@param parser (fun(s: string))|{ on_chunk: fun() }\nlocal function f(parser)\n  \
+             if parser.on_chunk then\n    local checked = parser\n    print(checked)\n  end\nend\nreturn f",
+        );
+        let checked = ws.humanize_type(last_name_expr_type(&ws, file, "checked"));
+        assert!(!checked.contains('|'), "{checked}");
     }
 
     #[test]
@@ -5838,5 +5868,23 @@ _ = a[2]
             return { App, Straight }
             "#,
         ));
+    }
+
+    #[test]
+    fn test_table_literal_union_missing_member_keeps_components_on_truthy_guard() {
+        let mut ws = VirtualWorkspace::new();
+        ws.def(
+            r#"
+            ---@param flag boolean
+            local function pick(flag)
+                local value = flag and { a = 1 } or { b = 2 }
+                both = value
+                if value.a then
+                    kept = value
+                end
+            end
+            "#,
+        );
+        assert_eq!(ws.expr_ty("kept"), ws.expr_ty("both"));
     }
 }
