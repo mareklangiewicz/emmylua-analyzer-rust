@@ -17,6 +17,9 @@
 #    "os": "windows",                               optional: linux (default), macos or windows
 #    "env": {"RUSTUP_TOOLCHAIN": "stable"},         optional: the job's environment
 #    "packages": ["libxi-dev"],                     optional: apt packages (linux only)
+#    "tools": {"SOME_HOME": {"url": "https://…/x.tar.gz", "sha256": "…"}},
+#                                                   optional: tar archives to unpack (linux only), each with one
+#                                                   directory at its top, whose path the variable then holds
 #    "neovim": "v0.13.0"}                           optional: the Neovim release put on PATH
 #
 # Each run is `cargo ARGS`, in order, whatever the one before returned. A run that starts with `+pinned` uses the
@@ -38,7 +41,7 @@ on:
   workflow_dispatch:
     inputs:
       units:
-        description: 'JSON [{"id", "repository", "ref", "runs": [[cargo args]], "collect"?, "artifact"?, "cache"?, "components"?, "retention"?, "os"?, "env"?, "packages"?, "neovim"?}]'
+        description: 'JSON [{"id", "repository", "ref", "runs": [[cargo args]], "collect"?, "artifact"?, "cache"?, "components"?, "retention"?, "os"?, "env"?, "packages"?, "tools"?, "neovim"?}]'
         required: true
       what:
         description: "What the run does, for its name"
@@ -98,6 +101,20 @@ jobs:
           sudo apt-get update -qq
           read -ra packages <<<"$PACKAGES"
           sudo apt-get install -y "${packages[@]}"
+      - name: tools
+        if: matrix.unit.tools && runner.os == 'Linux'
+        env:
+          UNIT: ${{ toJSON(matrix.unit) }}
+        run: |
+          while IFS=$'\t' read -r var url sha256; do
+            dir="$RUNNER_TEMP/tools/$var"
+            mkdir -p "$dir"
+            curl -fsSL --retry 3 -o "$dir.tar" "$url"
+            echo "$sha256  $dir.tar" | sha256sum -c -
+            tar -xf "$dir.tar" -C "$dir" --strip-components=1
+            rm "$dir.tar"
+            echo "$var=$dir" >> "$GITHUB_ENV"
+          done < <(jq -br '.tools | to_entries[] | [.key, .value.url, .value.sha256] | @tsv' <<<"$UNIT")
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ${{ matrix.unit.cache || 'test' }}
