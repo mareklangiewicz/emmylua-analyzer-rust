@@ -2,7 +2,7 @@
 
 Branch `marek-main-fixes`, kept close to upstream main by small, frequent merges. This file and
 `docs/agents/` are fork-only. Open work, history and measurements live in the GitHub tracker:
-start at pinned issue #1. Commands: `gndx emmylua --help`, `gndx builds emmylua --help`.
+start at pinned issue #1. Commands: `gndx lab --help`, `gndx emmylua --help`, `gndx builds --help`.
 
 ## Policy
 
@@ -44,8 +44,8 @@ of this repo add `--tool=emmylua`. A BIN is a path or the commit of a kept build
 | a test, red then green | `gndx lab test WT --ci --filter=… [--red-uncommitted / --red-at=… / --red-revert=… / --red-patch=…]` |
 | build, whole tests, lint of a commit | `gndx lab ci WT [--steps=build,test,lint]` (a CI lint counts as `lint`) |
 | judge a fork change | `gndx emmylua judge` (chains `ci`, a CI corpus run and the diff) |
-| install a build | `gndx builds emmylua install --ci --with-gate` |
-| upstream main's build | `gndx builds emmylua upstream --fetch --ci` |
+| install a build | `gndx builds install emmylua --ci --with-gate` |
+| upstream main's build | `gndx builds upstream emmylua --fetch --ci` |
 | a corpus run | `gndx emmylua corpus run LABEL BIN --ci` |
 | the commit that changes a hit on a fixture | `gndx emmylua bisect hit OLD NEW FIXTURE --code=… [--file= --line= --message=]` |
 | the commit that made a tree slow | `gndx emmylua bisect GOOD BAD --tree=… --above=S --ci` |
@@ -53,7 +53,7 @@ of this repo add `--tool=emmylua`. A BIN is a path or the commit of a kept build
 - `test --ci` runs the worktree as it is: uncommitted work goes up as a snapshot commit, and the red tree runs
   beside it in a parallel job; timeouts of both run again alone in one more run. A fresh worktree costs nothing
   with `--ci`, so checking many PR branches is one `test --ci` per branch, started together. A topic worktree's
-  leftover local build goes with `gndx builds emmylua clean --targets-of=NAME,… --apply`.
+  leftover local build goes with `gndx builds clean emmylua --targets-of=NAME,… --apply`.
 - Once `check` has run in a worktree, `ci`, `judge` and `test --ci` run it first and start no round on code that does not
   compile. `--red-uncommitted` proves a fix red then green before it is committed.
 - Local cargo is the exception: the edit-compile-test loop in a worktree that has already built. Every local
@@ -89,7 +89,7 @@ of this repo add `--tool=emmylua`. A BIN is a path or the commit of a kept build
    An added hit the source proves right (the rules: neospector's `data/emmylua-corpus/truth/README.md`) is accepted with
    its evidence, `gndx emmylua accept RUN TREE FILE:LINE --why=…`; later judges print it apart and do not fail on it.
    The whole diff is in the run's `diff-<base>.txt`. `gndx emmylua score RUN BASE` gives the label score alone, on kept runs.
-4. `gndx builds emmylua install --ci --with-gate`, then `gndx gate all` and `gndx nvim dev check emmylua`
+4. `gndx builds install emmylua --ci --with-gate`, then `gndx gate all` and `gndx nvim dev check emmylua`
    on the Lua repos. Agents run these without asking. After an upstream merge, move the corpus base set
    to the new runs: `gndx emmylua corpus bases --set=…`.
 5. Push `marek-main-fixes`: Marek's call. The shared pre-push hook (`.git/hooks/pre-push`, `gndx emmylua pushable`)
@@ -129,7 +129,7 @@ commit that only touches `*.md` reuses the build of the commit under it.
 
 - `install --with-gate` runs `gndx lab gate` on exactly the built binaries and installs only on
   a pass; a failure means a fix-up commit and the path again from step 3. What is installed:
-  `gndx builds emmylua status`.
+  `gndx builds status emmylua`.
 - **One target dir per worktree.** A shared `CARGO_TARGET_DIR` silently runs the previous
   worktree's test binary. A passing `gndx lab test` prints no test names: confirm with
   `<target>/debug/build/emmylua_code_analysis/*/out/emmylua_code_analysis-* --list | grep NAME`.
@@ -144,7 +144,7 @@ commit that only touches `*.md` reuses the build of the commit under it.
   std edit goes in both twins, and a narrowed red run reverts both
   (`--red-revert=C:…/std/F,…/std-zh_CN/F`; the lab warns when one is left out).
 - `lint` verdicts depend on the toolchain: keep `rustup update stable` level with upstream CI.
-- Keep a current upstream main build: `gndx builds emmylua upstream --fetch --ci` whenever
+- Keep a current upstream main build: `gndx builds upstream emmylua --fetch --ci` whenever
   origin/main moves. Its worktree `upstream-main` stays put.
 
 ## Merging upstream
@@ -191,7 +191,7 @@ enforces headroom and `lab.BLOWUPS` (never upstream/0.25.1 over mason.nvim). Out
 
 Main checkout `~/code/rust/emmylua-analyzer-rust` on a local `main` that is not kept current: an old
 upstream commit, not upstream's current source. That is the detached worktree `upstream-main`, which
-`gndx builds emmylua upstream` checks out at origin/main (`--fetch` to refresh it). This worktree
+`gndx builds upstream emmylua` checks out at origin/main (`--fetch` to refresh it). This worktree
 `~/code/rust/emmylua-analyzer-rust-worktrees/main`; topic and scratch worktrees beside it, each
 with its own `target/`. Remotes: `marek` = this fork, `origin` = upstream. An upstream-PR branch
 starts with no tracking, so a bare `git push` goes nowhere; its first push is
