@@ -42,6 +42,7 @@ of this repo add `--tool=emmylua`. A BIN is a path or the commit of a kept build
 | does it compile, in a worktree that has built | `gndx lab check WT` (here: ~5 s after an edit, 25 s the first time) |
 | a filtered test, in a worktree that has built | `gndx lab test WT --filter=…` (here) |
 | a test, red then green | `gndx lab test WT --ci --filter=… [--red-uncommitted / --red-at=… / --red-revert=… / --red-patch=…]` |
+| a test on Windows or macOS | `gndx lab test WT --ci --os=windows` (or `macos`; GitHub may have no macOS runner free) |
 | build, whole tests, lint of a commit | `gndx lab ci WT [--steps=build,test,lint]` (a CI lint counts as `lint`) |
 | judge a fork change | `gndx emmylua judge` (chains `ci`, a CI corpus run and the diff) |
 | install a build | `gndx builds install emmylua --ci --with-gate` |

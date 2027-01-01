@@ -8,7 +8,7 @@ What runs where, and the commands, are in `AGENTS.md` "Remote first". This file 
   (worktree `ci-host`), generic `workflow_dispatch` workflows that know nothing about their callers. lab.yml is a
   copy of luagnd's `lua/gndx/lab/lab.yml`, the same in every fork: edit it there, then `gndx lab workflow --write`
   copies it here, and without `--write` says which fork's copy differs. It takes `units` (each: commit, cargo runs,
-  files to collect, artifact name, cache key) and returns each run's log and exit status. Build, upstream's test, lint, a red tree's test and a timeout alone are all units, their arguments defined
+  files to collect, artifact name, cache key, runner system) and returns each run's log and exit status. Build, upstream's test, lint, a red tree's test and a timeout alone are all units, their arguments defined
   once in the lab beside the local commands that use the same lists (luagnd `gndx.lab.cargo.ci_unit`). A check no
   wrapper covers yet gets a unit, not a local run. Try a workflow change from a `ci/*` branch first:
   `GNDX_EMMYLUA_CI_REF=ci/<commit8> gndx lab ci …`. A NEW workflow file cannot be tried that way: GitHub dispatches
