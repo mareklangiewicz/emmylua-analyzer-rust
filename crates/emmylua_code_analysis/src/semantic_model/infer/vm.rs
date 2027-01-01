@@ -909,7 +909,10 @@ impl<'a> InferVm<'a> {
                 }
                 Value::plain(LuaType::Unknown)
             }
-            LuaType::String => self.index_member_dynamic_string(owner),
+            LuaType::String => {
+                let owner = self.enum_table_literal(owner);
+                self.index_member_dynamic_string(owner)
+            }
             LuaType::Number | LuaType::Integer | LuaType::FloatConst(_) => {
                 if let LuaType::Array(array) = &owner.ty {
                     return Value::plain(self.model.array_index_element(array.get_base().clone()));
@@ -962,6 +965,20 @@ impl<'a> InferVm<'a> {
             }
             _ => Value::plain(LuaType::Unknown),
         }
+    }
+
+    /// An enum's definition (`Log.Level` of `---@enum Log.Level`) as the table literal it is declared
+    /// on, so that a read by a computed name sees its values and may miss. Not for an integer key: a
+    /// reverse mapping (`E[v] = k` in a loop) records no member.
+    fn enum_table_literal(&self, mut owner: Value) -> Value {
+        if let LuaType::Def(id) = &owner.ty
+            && let Some(def) = self.model.type_def_of(id)
+            && def.kind == TypeDefKind::Enum
+            && let Some(SemanticId::Member(table)) = self.model.enum_table_owner(&def)
+        {
+            owner.ty = LuaType::TableConst(InFiled::new(table.file_id, table.key_range));
+        }
+        owner
     }
 
     fn table_missing_index_type(&self, table: &InFiled<rowan::TextRange>) -> LuaType {

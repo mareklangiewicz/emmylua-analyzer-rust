@@ -6370,3 +6370,42 @@ fn test_protected_call_results_follow_the_declared_rows() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// The table an `---@enum` is declared on has the enum's definition as its type, also as a field of a class. A name
+/// looked up in it may not be there.
+#[test]
+fn test_string_lookup_in_an_enum_table_may_be_missing() {
+    use crate::DiagnosticCode;
+    use crate::check::test::{check_source, count_by_code};
+    let source = |call: &str| {
+        format!(
+            "---@class lookup.Log\nlocal Log = {{}}\n---@enum lookup.Level\nLog.Level = {{ NONE = 0, INFO = 1 }}\n\
+             ---@enum lookup.Color\nlocal Color = {{ RED = 'r', BLUE = 'b' }}\n\
+             ---@param level lookup.Level\nlocal function log(level) end\n\
+             ---@param color lookup.Color\nlocal function paint(color) end\n\
+             ---@param name string\nreturn function(name) {call} end"
+        )
+    };
+    for (call, expected) in [
+        ("log(Log.Level[name])", 1),
+        ("paint(Color[name])", 1),
+        ("log(Log.Level.INFO)", 0),
+        ("log(Log.Level[name] or Log.Level.NONE)", 0),
+        (
+            "local level = Log.Level[name] if level then log(level) end",
+            0,
+        ),
+        // An integer key may hit a reverse mapping, whose writes record no member.
+        (
+            "for k, v in pairs(Log.Level) do Log.Level[v] = k end log(Log.Level[#name])",
+            0,
+        ),
+    ] {
+        let diags = check_source(&source(call));
+        assert_eq!(
+            count_by_code(&diags, DiagnosticCode::ParamTypeMismatch),
+            expected,
+            "{call}\n{diags:#?}"
+        );
+    }
+}
