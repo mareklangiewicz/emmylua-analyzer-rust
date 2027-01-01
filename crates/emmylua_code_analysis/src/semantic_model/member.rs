@@ -737,59 +737,34 @@ pub(crate) fn metatable_type(
     None
 }
 
-/// Whether a constructor in the file of the class table `ty` sets `name` on its instances:
-/// `setmetatable({ name = v }, C)`, or `obj.name = v` for the `obj` given to it. The metatable is `C`
-/// itself (`self` in `C:new()`) or one whose `__index` is `C`. An undeclared class has no other
-/// record of these fields, and its methods read them as `self.name`.
+/// Whether a constructor of the class `ty` sets `name` on its instances: `setmetatable({ name = v }, C)`,
+/// or `obj.name = v` for the `obj` given to it. The metatable is `C` itself (`self` in `C:new()`) or one
+/// whose `__index` is `C`. The class does not record these fields, and its methods read them as
+/// `self.name`. Asked are the file of a class table, and each file that declares a part of a `---@class`.
 ///
 /// The instance is found by its declaration, not its type: inferring `obj` may run a method that
 /// reads the same field.
 pub(crate) fn instances_set_member(model: &SemanticModel, ty: &LuaType, name: &str) -> bool {
-    let LuaType::TableConst(class) = ty else {
-        return false;
-    };
-    constructor_sets_member(model, class.file_id, name, &|_, metatable| metatable == ty)
-}
-
-/// The same for a class declared with `---@class`, whose constructor may set a field the class does
-/// not declare. Each file that declares a part of it is asked.
-pub(crate) fn declared_class_instances_set_member(
-    model: &SemanticModel,
-    ty: &LuaType,
-    name: &str,
-) -> bool {
-    let (LuaType::Ref(id) | LuaType::Def(id)) = ty else {
-        return false;
-    };
-    let is_class = |model: &SemanticModel, metatable: &LuaType| match metatable {
-        LuaType::Ref(other) | LuaType::Def(other) => other == id,
-        LuaType::TableConst(table) => matches!(
-            table_const_class_type(model, table),
-            Some(LuaType::Ref(other) | LuaType::Def(other)) if other == *id
-        ),
+    match ty {
+        LuaType::TableConst(class) => constructor_sets_member(model, class.file_id, ty, name),
+        LuaType::Ref(id) | LuaType::Def(id) => model
+            .type_defs_of(id)
+            .iter()
+            .any(|def| constructor_sets_member(model, def.file_id, ty, name)),
         _ => false,
-    };
-    let mut files = Vec::new();
-    for def in model.type_def_locations(id.get_name()) {
-        if !files.contains(&def.file_id) {
-            files.push(def.file_id);
-        }
     }
-    files
-        .into_iter()
-        .any(|file_id| constructor_sets_member(model, file_id, name, &is_class))
 }
 
-/// Whether a `setmetatable` call in `file_id` gives a table with a field `name` a metatable that
-/// `is_class` accepts, or one whose `__index` it accepts.
+/// Whether a `setmetatable` call in `file_id` gives a table with a field `name` the metatable
+/// `class`, or one whose `__index` is `class`.
 fn constructor_sets_member(
     model: &SemanticModel,
     file_id: FileId,
+    class: &LuaType,
     name: &str,
-    is_class: &dyn Fn(&SemanticModel, &LuaType) -> bool,
 ) -> bool {
     if model.file_id() != file_id {
-        return constructor_sets_member(&model.model_for(file_id), file_id, name, is_class);
+        return constructor_sets_member(&model.model_for(file_id), file_id, class, name);
     }
     let Some(facts) = model.file_facts() else {
         return false;
@@ -819,11 +794,25 @@ fn constructor_sets_member(
                 return false;
             }
             let metatable = model.type_of_expr(metatable);
-            is_class(model, &metatable)
+            is_class_or_its_table(model, &metatable, class)
                 || model
                     .member_info(&metatable, &index_key)
-                    .is_some_and(|index| is_class(model, &index.typ))
+                    .is_some_and(|index| is_class_or_its_table(model, &index.typ, class))
         })
+}
+
+/// Whether `ty` is `class`, or the table that defines it.
+fn is_class_or_its_table(model: &SemanticModel, ty: &LuaType, class: &LuaType) -> bool {
+    match (ty, class) {
+        (LuaType::Ref(id) | LuaType::Def(id), LuaType::Ref(other) | LuaType::Def(other)) => {
+            id == other
+        }
+        (LuaType::TableConst(table), LuaType::Ref(_) | LuaType::Def(_)) => {
+            table_const_class_type(model, table)
+                .is_some_and(|defined| is_class_or_its_table(model, &defined, class))
+        }
+        _ => ty == class,
+    }
 }
 
 /// Whether `table`, which has no recorded member `key`, may have one all the same, because its file

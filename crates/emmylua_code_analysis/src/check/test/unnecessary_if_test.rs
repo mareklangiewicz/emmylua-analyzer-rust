@@ -1046,7 +1046,8 @@ fn test_values_past_an_unknown_last_call_are_not_nil() {
 }
 
 /// A field that only the constructor of a declared class sets is undeclared, not always nil: the
-/// read is an undefined field, but the test may pass. Any other missing field is still always nil.
+/// read is an undefined field, but the test may pass, also through a local. Any other missing field
+/// is still always nil.
 #[test]
 fn test_undeclared_constructor_field_is_not_always_falsy() {
     let mut ws = VirtualWorkspace::new_with_init_std_lib();
@@ -1054,16 +1055,20 @@ fn test_undeclared_constructor_field_is_not_always_falsy() {
         "local obj = {}\n if opts.pre then obj._pre = opts.pre end\n return setmetatable(obj, self)",
         "return setmetatable({ _pre = opts.pre }, History)",
         "local obj = setmetatable({}, { __index = History })\n obj._pre = opts.pre\n return obj",
+        // The metatable is itself such a field.
+        "local obj = { _pre = opts.pre, _mt = self._mt }\n setmetatable(obj, self._mt)\n \
+         return setmetatable(obj, self)",
     ];
     let mut wrong = Vec::new();
-    for constructor in constructors {
+    for (n, constructor) in constructors.into_iter().enumerate() {
         for (body, falsy) in [
             ("if self._pre then self._pre(1) end", false),
             ("if self._pre and self.enabled then print(1) end", false),
+            ("local pre = self._pre\n if pre then pre(1) end", false),
             ("if self._other then print(1) end", true),
         ] {
             let source = format!(
-                "---@class ctor.History\n---@field enabled boolean\nlocal History = {{}}\n\
+                "---@class ctor.History{n}\n---@field enabled boolean\nlocal History = {{}}\n\
                  History.__index = History\nfunction History:new(opts)\n {constructor}\nend\n\
                  function History:get()\n {body}\nend\nreturn {{ History }}"
             );

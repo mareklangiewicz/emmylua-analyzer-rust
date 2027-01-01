@@ -2,12 +2,11 @@
 
 use emmylua_parser::{BinaryOperator, LuaAstNode, LuaExpr, LuaIfStat};
 
-use crate::semantic_db::facts::{member_key_from_index_key, static_truthiness};
+use crate::semantic_db::facts::static_truthiness;
 use crate::semantic_model::SemanticModel;
 use crate::semantic_model::flow::may_lack_entry;
 use crate::semantic_model::infer::vm::logical_left_nullable_extra;
-use crate::semantic_model::member::declared_class_instances_set_member;
-use crate::{DiagnosticCode, LuaMemberKey, LuaType};
+use crate::{DiagnosticCode, LuaType};
 
 use super::{CheckContext, Checker};
 
@@ -65,51 +64,12 @@ fn check_condition(
             condition.get_range(),
             t!("Unnecessary `if` statement: this condition is always truthy"),
         );
-    } else if !truthy
-        && place_type.is_always_falsy()
-        && !reads_constructor_field(semantic_model, condition)
-    {
+    } else if !truthy && place_type.is_always_falsy() {
         context.add_diagnostic(
             DiagnosticCode::UnnecessaryIf,
             condition.get_range(),
             t!("Impossible `if` statement: this condition is always falsy"),
         );
-    }
-}
-
-/// Whether the condition tests a field its class does not declare but its constructor sets
-/// (`obj.x = v` for the `obj` of `setmetatable(obj, C)`). A missing field of a declared class reads
-/// as nil, which is no proof here: the field is reported as undefined, and the test may pass.
-fn reads_constructor_field(semantic_model: &SemanticModel<'_>, condition: &LuaExpr) -> bool {
-    match condition {
-        LuaExpr::ParenExpr(paren) => paren
-            .get_expr()
-            .is_some_and(|inner| reads_constructor_field(semantic_model, &inner)),
-        LuaExpr::BinaryExpr(binary)
-            if binary.get_op_token().is_some_and(|op| {
-                matches!(op.get_op(), BinaryOperator::OpAnd | BinaryOperator::OpOr)
-            }) =>
-        {
-            binary.get_exprs().is_some_and(|(left, right)| {
-                reads_constructor_field(semantic_model, &left)
-                    || reads_constructor_field(semantic_model, &right)
-            })
-        }
-        LuaExpr::IndexExpr(index) => {
-            let (Some(prefix), Some(key)) = (index.get_prefix_expr(), index.get_index_key()) else {
-                return false;
-            };
-            let Some(LuaMemberKey::Name(name)) = member_key_from_index_key(&key) else {
-                return false;
-            };
-            let class =
-                semantic_model.type_of_expr_at(prefix.get_syntax_id(), index.get_position());
-            semantic_model
-                .member_info(&class, &LuaMemberKey::Name(name.clone()))
-                .is_none()
-                && declared_class_instances_set_member(semantic_model, &class, &name)
-        }
-        _ => false,
     }
 }
 

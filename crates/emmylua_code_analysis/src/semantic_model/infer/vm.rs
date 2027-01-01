@@ -33,7 +33,8 @@ use crate::semantic_model::flow::{
 };
 use crate::semantic_model::member::{
     MemberInfo, attached_global_table_member, index_signature_for_key, index_signature_type,
-    metatable_type, table_const_class_type, table_metatable_index_info, table_owners,
+    instances_set_member, metatable_type, table_const_class_type, table_metatable_index_info,
+    table_owners,
 };
 use crate::semantic_model::type_eval::{
     eval_conditionals, expand_alias_generic, expand_alias_head, instantiate_for_receiver,
@@ -1481,8 +1482,12 @@ impl<'a> InferVm<'a> {
         // Only named types have a closed member surface where a missing key is
         // definitely `nil`. Table literals and structural table types are open:
         // their fields may be added later or the inferred shape may be incomplete,
-        // so a missing key is `Unknown`, not the worst-case `nil`.
-        if self.model.has_closed_member_surface(&owner.ty) {
+        // so a missing key is `Unknown`, not the worst-case `nil`. So is a field that only a
+        // constructor sets: it is on the instances, which `self` may be one of.
+        if self.model.has_closed_member_surface(&owner.ty)
+            && !matches!(key, LuaMemberKey::Name(name)
+                if instances_set_member(self.model, &owner.ty, name))
+        {
             return Value::plain(LuaType::Nil);
         }
         Value::plain(LuaType::Unknown)

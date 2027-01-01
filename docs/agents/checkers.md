@@ -89,13 +89,14 @@ the existing walks remove it: `guarded_index_type` for a read, `ReadContract` fo
 purpose: one such read among a local's writes counts for all its reads. `T[]` is not involved, it reads `T?`.
 Not covered: `t[k] or d` still has the type `V` alone, without `d`'s.
 
-## `undefined-field` / `need-check-nil` on `self.x` of an undeclared class
+## `undefined-field` / `need-check-nil` / "always falsy" on `self.x` that only a constructor sets
 
-`self` in `function C:m()` has the type of the table `C`, and a field only the constructor sets is not a member of it.
+`self` in `function C:m()` has the type of the class `C`, and a field only the constructor sets is not a member of it.
 `semantic_model/member.rs` `instances_set_member` asks the file's `setmetatable(obj, C)` calls instead (`self` or
 `{ __index = C }` as the metatable count too). The VM then reads the field as `unknown`, not `nil`, for `C.x` as well.
-`undefined-field` accepts it on `self` alone, so in a table the module returns `C.x` and a misspelt `self.x` are still
-reported. A `---@class` is not involved: its declared fields decide.
+For a class without `---@class`, `undefined-field` accepts it on `self` alone, so in a table the module returns `C.x` and
+a misspelt `self.x` are still reported. For a `---@class` the field stays undefined (its declared fields decide), but it
+is no proof of nil; the constructors are looked for in each file that declares the class.
 
 ## `undefined-field` on a required module (#138)
 
