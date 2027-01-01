@@ -1967,6 +1967,38 @@ fn guarded_index_type(
         .reduce(merge_types)
 }
 
+/// Whether a guard on every incoming path proves the read present (`if t.x then t.x end`). A write
+/// that may change it ends the proof.
+pub(crate) fn is_guarded_present(model: &SemanticModel, index: &LuaIndexExpr) -> bool {
+    let access = LuaExpr::IndexExpr(index.clone());
+    let Some(target) = index_target(model, &access) else {
+        return false;
+    };
+    guarded_on_all_paths(
+        model,
+        index,
+        index.get_position(),
+        |cond, truthy| {
+            narrow_index_condition(model, &target, Some(&access), cond, truthy)
+                .filter(|step| matches!(step, GuardStep::Settles(_)))
+        },
+        |tree, current| {
+            let (vars, _) = flow_assign_stat(model, tree, current)?.get_var_and_expr_list();
+            for var in vars {
+                let written = LuaExpr::cast(var.syntax().clone())?;
+                if stable_access_path(model, &written)
+                    .or_else(|| index_access_path(model, &written))
+                    .is_some_and(|written| target.changed_by(&written))
+                {
+                    return None;
+                }
+            }
+            Some(AssignStep::<()>::Continue)
+        },
+    )
+    .is_some_and(|proofs| !proofs.guards.is_empty())
+}
+
 /// Match truthiness, direct nil comparisons and `type()` tests, without treating a non-nil boolean
 /// as a guard. Only a guard that proves the value is not nil settles a path; `type(t.x) ~= 'function'`
 /// leaves a nil that an earlier guard may have removed, so it refines (#136).
@@ -7442,11 +7474,13 @@ fn filter_type_by_member_truthiness(
         let member_ty = match model.member_type(&component, key) {
             Some(member_ty) => member_ty,
             // A value without fields (`nil`, a function) is no open table: no member is truthy.
+            // Neither is an array for a named key.
             None if !model.has_closed_member_surface(&component)
                 && !(component.is_nil()
                     || component.is_boolean()
                     || component.is_number()
-                    || component.is_function()) =>
+                    || component.is_function()
+                    || component.is_array() && matches!(key, LuaMemberKey::Name(_))) =>
             {
                 // Open table types may gain the field at runtime; their truthiness
                 // is unknown, so keep the component on both narrowing branches.

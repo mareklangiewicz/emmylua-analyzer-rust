@@ -17,6 +17,7 @@ use crate::DiagnosticCode;
 use crate::semantic_db::def::{
     Decl, DeclKind, ModuleExport, SemanticId, TypeDef, TypeDefKind, TypeVisibility,
 };
+use crate::semantic_model::flow::is_guarded_present;
 use crate::semantic_model::member::{
     attached_global_table_member, instances_set_member, table_may_have_key,
 };
@@ -117,6 +118,11 @@ pub(crate) fn is_undefined_field(
         return false;
     };
     !is_valid_member(semantic_model, &prefix_ty, &prefix, index_expr, &index_key)
+        // The guard is reported; what it proved present is not undefined. An open owner stays in
+        // the branch without declaring the member. A computed key is not reported in a condition,
+        // so its guarded read still is.
+        && (matches!(index_key, LuaIndexKey::Expr(_))
+            || !is_guarded_present(semantic_model, index_expr))
 }
 
 /// Whether `expr` is a name/index chain, the shape `member_ref_from_index_expr` resolves.

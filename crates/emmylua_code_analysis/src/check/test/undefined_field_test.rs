@@ -2438,3 +2438,85 @@ rev.take(a)
         }
     }
 }
+
+/// A member its guard proved present is not undefined, though the owner that stays in the branch
+/// (an open table, a type with no declaration) does not declare it. The guard itself is reported
+/// as before, and so is another member.
+#[googletest::gtest]
+fn a_guarded_read_of_an_open_owner_is_not_undefined() {
+    use crate::DiagnosticCode;
+    use crate::check::test::{check_source, count_by_code};
+    use googletest::prelude::*;
+    let decls = r#"
+        ---@class guarded.Item
+        ---@field buf? number
+        ---@field filename string
+        ---@alias guarded.Any guarded.Object|guarded.Any[]|string|integer|boolean|nil
+        ---@alias guarded.Object table<string, guarded.Any>
+    "#;
+    for (body, expected) in [
+        // `not o.filename` leaves `{ filename?: string }` alone, which `o.buf` kept.
+        (
+            "---@param o guarded.Item|{ filename?: string }
+            return function(o) if o.buf and not o.filename then print(o.buf) end end",
+            0,
+        ),
+        // The guard on `v.kind` leaves no array, which has no named member.
+        (
+            "---@param v guarded.Any
+            return function(v)
+                if type(v) == 'table' and v.kind then print(v.message, v.title) end
+            end",
+            0,
+        ),
+        (
+            "---@param c guarded.Missing
+            return function(c) if c.root then print(c.root) end end",
+            1,
+        ),
+        (
+            "---@param c guarded.Missing
+            return function(c) return c.q and c.q ~= '' and c.q:upper() or nil end",
+            1,
+        ),
+        (
+            "---@param c guarded.Missing
+            return function(c) if type(c.n) == 'number' then return c.n end end",
+            1,
+        ),
+        // A computed key is excused inside a condition, so the guarded read is the one to report.
+        (
+            "---@type { prev: string }[]
+            local store = {}
+            ---@param name string
+            return function(name)
+                if store[name] ~= nil then return store[name].prev end
+            end",
+            1,
+        ),
+        // Another member, a test that proves no value, and a write after the guard.
+        (
+            "---@param c guarded.Missing
+            return function(c) if c.root then print(c.other) end end",
+            2,
+        ),
+        (
+            "---@param c guarded.Missing
+            return function(c) if type(c.n) ~= 'number' then return c.n end end",
+            2,
+        ),
+        (
+            "---@param c guarded.Missing
+            ---@param d guarded.Missing
+            return function(c, d) if c.root then c = d print(c.root) end end",
+            2,
+        ),
+    ] {
+        let diags = check_source(&format!("{decls}\n{body}"));
+        expect_that!(
+            count_by_code(&diags, DiagnosticCode::UndefinedField),
+            eq(expected),
+            "{body}\n{diags:#?}"
+        );
+    }
+}
