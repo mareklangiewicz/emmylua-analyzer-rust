@@ -1,6 +1,9 @@
-# Fork-only (mareklangiewicz/emmylua-analyzer-rust): run cargo on GitHub's runners instead of a developer's
-# machine. It knows nothing about its callers: a caller dispatches it with `units`, finds its run by the `request`
-# it passed (last in the run name), and downloads one artifact per unit.
+# Run cargo on GitHub's runners instead of a developer's machine. Every fork the lab works on holds this same file:
+# edit luagnd's lua/gndx/lab/lab.yml, and `gndx lab workflow --write` copies it here. What one project needs is in its
+# units, never in this file.
+#
+# It knows nothing about its callers: a caller dispatches it with `units`, finds its run by the `request` it passed
+# (last in the run name), and downloads one artifact per unit.
 #
 # units: a JSON array, one matrix job `cargo <id>` per unit, each its own checkout:
 #
@@ -10,18 +13,22 @@
 #    "artifact": "emmylua-<sha>",                   optional: the artifact's name (default cargo-<request>-<id>)
 #    "cache": "release",                            optional: the rust-cache key (default test)
 #    "components": "clippy, rustfmt",               optional: rustup components
-#    "retention": 3}                                optional: days the artifact is kept (default 14)
+#    "retention": 3,                                optional: days the artifact is kept (default 14)
+#    "env": {"RUSTUP_TOOLCHAIN": "stable"},         optional: the job's environment
+#    "packages": ["libxi-dev"],                     optional: apt packages
+#    "neovim": "v0.13.0"}                           optional: the Neovim release put on PATH
 #
-# Each run is `cargo ARGS`, in order, whatever the one before returned. The artifact holds, per run i,
-# log-<i>.txt (stdout and stderr, no colour) and exit-<i> (cargo's status), the collected files, and unit.json
-# (id, repository, ref, commit, rustc, clippy, run, exits). The job passes whatever cargo returns: the verdict is the
-# caller's, from the logs. A build, upstream's whole test, upstream's lint, a red tree's filtered test and a
+# Each run is `cargo ARGS`, in order, whatever the one before returned. A run that starts with `+pinned` uses the
+# channel the checkout's rust-toolchain.toml names, with rustfmt (Neovide formats with unstable settings). The artifact
+# holds, per run i, log-<i>.txt (stdout and stderr, no colour) and exit-<i> (cargo's status), the collected files, and
+# unit.json (id, repository, ref, commit, rustc, clippy, run, exits). The job passes whatever cargo returns: the verdict
+# is the caller's, from the logs. A build, upstream's whole test, upstream's lint, a red tree's filtered test and a
 # timed-out test alone are all units: a new check needs no new workflow.
 #
-# Only a run dispatched on main saves the rust-cache: GitHub scopes a cache to its branch, and main cannot read
-# one saved on a ci/* branch, so a workflow change tried there reads main's cache and saves nothing.
+# Only a run dispatched on the default branch saves the rust-cache: GitHub scopes a cache to its branch, and the default
+# branch cannot read one saved on a ci/* branch, so a workflow change tried there reads its cache and saves nothing.
 #
-#   gh workflow run lab.yml --repo mareklangiewicz/emmylua-analyzer-rust -f units='[…]' -f what=… -f request=<id>
+#   gh workflow run lab.yml --repo <owner/name> -f units='[…]' -f what=… -f request=<id>
 
 name: Lab
 run-name: "lab ${{ inputs.what }} ${{ inputs.request }}"
@@ -30,7 +37,7 @@ on:
   workflow_dispatch:
     inputs:
       units:
-        description: 'JSON [{"id", "repository", "ref", "runs": [[cargo args]], "collect"?, "artifact"?, "cache"?, "components"?, "retention"?}]'
+        description: 'JSON [{"id", "repository", "ref", "runs": [[cargo args]], "collect"?, "artifact"?, "cache"?, "components"?, "retention"?, "env"?, "packages"?, "neovim"?}]'
         required: true
       what:
         description: "What the run does, for its name"
@@ -58,15 +65,34 @@ jobs:
         with:
           repository: ${{ matrix.unit.repository }}
           ref: ${{ matrix.unit.ref }}
+          persist-credentials: false
       - id: rev
         run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: env
+        if: matrix.unit.env
+        env:
+          UNIT: ${{ toJSON(matrix.unit) }}
+        run: jq -r '.env | to_entries[] | "\(.key)=\(.value)"' <<<"$UNIT" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: ${{ matrix.unit.components }}
+      - uses: rhysd/action-setup-vim@v1
+        if: matrix.unit.neovim
+        with:
+          neovim: true
+          version: ${{ matrix.unit.neovim }}
+      - name: packages
+        if: matrix.unit.packages
+        env:
+          PACKAGES: ${{ join(matrix.unit.packages, ' ') }}
+        run: |
+          sudo apt-get update -qq
+          read -ra packages <<<"$PACKAGES"
+          sudo apt-get install -y "${packages[@]}"
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ${{ matrix.unit.cache || 'test' }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref_name == github.event.repository.default_branch }}
       - name: cargo
         env:
           UNIT: ${{ toJSON(matrix.unit) }}
@@ -78,6 +104,11 @@ jobs:
           exits=()
           for ((i = 0; i < n; i++)); do
             mapfile -t args < <(jq -r ".runs[$i][]" <<<"$UNIT") # one arg per line, never word-split or expanded
+            if [ "${args[0]}" = +pinned ]; then
+              pinned=$(awk -F'"' '/^channel/ {print $2}' rust-toolchain.toml)
+              rustup toolchain install --no-self-update --profile minimal --component rustfmt "$pinned"
+              args[0]="+$pinned"
+            fi
             echo "::group::cargo ${args[*]}"
             rc=0
             cargo "${args[@]}" > "out/log-$i.txt" 2>&1 || rc=$?
