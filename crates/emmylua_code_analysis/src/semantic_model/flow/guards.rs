@@ -39,7 +39,7 @@ pub(super) struct PathProofs<G, A> {
 }
 
 /// Each incoming path must reach a guard (or an establishing assignment) in the same function
-/// before a goto boundary or entry point, and no loop after it may write the access
+/// before a goto boundary or entry point; the writes of a loop after it are paths of their own
 /// ([`loop_writes_since`]). `guard` says what a condition proves on its branch (`None`: it is no
 /// guard); callers decide which assignments are safe. A path that gets no further after a refining guard is proven by what
 /// refined it: that guard is nearer to the read than whatever stopped the walk. A branch that never
@@ -75,16 +75,17 @@ pub(super) fn guarded_on_all_paths<G: Clone, A>(
                 {
                     if let AssignStep::Established(proof) = check_assignment(&tree, current)? {
                         let since = ptr.get_syntax_id().get_range().start();
-                        if loop_writes_since(
+                        let rewrites = loop_writes_since(
                             model,
                             &tree,
                             index,
                             offset,
                             since,
                             &mut check_assignment,
-                        ) {
-                            return None;
-                        }
+                        )?;
+                        proofs
+                            .assigned
+                            .extend(rewrites.into_iter().map(|proof| (proof, Vec::new())));
                         let refined = std::mem::take(&mut refined);
                         proofs.assigned.push((proof, proven(refined).collect()));
                         return Some(Vec::new());
@@ -110,17 +111,18 @@ pub(super) fn guarded_on_all_paths<G: Clone, A>(
                     }
                     let since = cond.get_position();
                     let step = guard(cond, matches!(node.kind, FlowNodeKind::TrueCondition(_)));
-                    if step.is_some()
-                        && loop_writes_since(
+                    if step.is_some() {
+                        let rewrites = loop_writes_since(
                             model,
                             &tree,
                             index,
                             offset,
                             since,
                             &mut check_assignment,
-                        )
-                    {
-                        return None;
+                        )?;
+                        proofs
+                            .assigned
+                            .extend(rewrites.into_iter().map(|proof| (proof, Vec::new())));
                     }
                     match step {
                         Some(GuardStep::Settles(proof)) => {
@@ -157,8 +159,8 @@ pub(super) fn guarded_on_all_paths<G: Clone, A>(
     Some(proofs)
 }
 
-/// Whether a loop that starts between `since` and the read at `offset` holds an assignment that
-/// `check_assignment` does not step over. The graph leads from a loop to its entry alone, so the walk
+/// What the writes of the access in the loops that start between `since` and the read at `offset`
+/// prove; `None` when one of them proves nothing. The graph leads from a loop to its entry alone, so the walk
 /// itself misses a write further down the body, run in an earlier iteration, and one before a `break`.
 /// A loop around both places runs `since` again before each read.
 fn loop_writes_since<A>(
@@ -168,20 +170,23 @@ fn loop_writes_since<A>(
     offset: TextSize,
     since: TextSize,
     mut check_assignment: impl FnMut(&FlowTree, FlowId) -> Option<AssignStep<A>>,
-) -> bool {
+) -> Option<Vec<A>> {
     let closure = LuaClosureId::from_node(index.syntax());
     let end = loops_around(index.syntax())
         .last()
         .map_or(offset, |outermost| outermost.get_range().end());
-    tree.assignments_between(since, end).any(|(_, flow)| {
-        let Some(assign) = flow_assign_stat(model, tree, flow) else {
-            return true;
-        };
-        LuaClosureId::from_node(assign.syntax()) == closure
+    let mut proofs = Vec::new();
+    for (_, flow) in tree.assignments_between(since, end) {
+        let assign = flow_assign_stat(model, tree, flow)?;
+        if LuaClosureId::from_node(assign.syntax()) == closure
             && loops_around(assign.syntax())
                 .any(|outer| (since..offset).contains(&outer.get_position()))
-            && !matches!(check_assignment(tree, flow), Some(AssignStep::Continue))
-    })
+            && let AssignStep::Established(proof) = check_assignment(tree, flow)?
+        {
+            proofs.push(proof);
+        }
+    }
+    Some(proofs)
 }
 
 /// The loops around `node` in its own function, innermost first.

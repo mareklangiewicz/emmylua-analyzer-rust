@@ -2431,6 +2431,15 @@ mod test {
             ("t[k] = {}\nlocal n = #t[j]", 1),
             ("t[k] = {}\nt[j] = nil\nlocal n = #t[k]", 1),
             ("t[k] = maybe\nlocal n = #t[k]", 1),
+            // A write in a loop in between is one more path, settled by its value.
+            (
+                "t[k] = {}\nfor _, s in ipairs(names) do t[k] = { s } end\nlocal n = #t[k]",
+                0,
+            ),
+            (
+                "t[k] = {}\nfor _ in ipairs(names) do local n = #t[k]\nt[k] = maybe end",
+                1,
+            ),
             ("if c then t[k] = {} end\nlocal n = #t[k]", 1),
         ];
         let wrong: Vec<_> = cases
