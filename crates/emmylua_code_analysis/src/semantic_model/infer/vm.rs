@@ -4697,6 +4697,10 @@ fn type_fully_covered_by(model: &SemanticModel, ty: &LuaType, target: &LuaType) 
     if is_empty_table_literal(model, ty) {
         return empty_table_fully_covered_by(model, target);
     }
+    // An unknown part of the target accepts anything, but `x or nil` may still be the nil.
+    if ty.is_nullable() && target.components().any(LuaType::is_unknown) {
+        return false;
+    }
     // When the target is a literal constant, only the exact same constant covers it, so
     // `Boolean` is not treated as a subtype of `true`.
     if matches!(

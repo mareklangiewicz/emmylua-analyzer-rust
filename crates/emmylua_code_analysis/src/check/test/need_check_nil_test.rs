@@ -61,9 +61,7 @@ mod test {
     // 可选别名参与逻辑表达式时, 非空默认表应消除结果中的 nil.
     #[test]
     fn test_logical_alias_table_fallback_is_non_nil() {
-        // Fork: `nil` expects 0, not upstream's 1. The fork's db shell reads an unknown inner
-        // logical left of `or` as unknown, which loses the right side's nil (fork issue 45).
-        for (fallback, expected) in [("{}", 0), ("{ name = 'fallback' }", 0), ("nil", 0)] {
+        for (fallback, expected) in [("{}", 0), ("{ name = 'fallback' }", 0), ("nil", 1)] {
             let source = format!(
                 r#"
                 ---@param message table

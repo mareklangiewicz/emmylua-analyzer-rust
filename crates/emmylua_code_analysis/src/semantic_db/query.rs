@@ -4,7 +4,7 @@
 
 use super::facts;
 use hashbrown::{HashMap, HashSet};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -2146,6 +2146,7 @@ fn iter_slot_type(
     // Inferring the table argument can ask for this loop variable again.
     let guard_key = (file_id, decl.id.clone());
     if ITER_SLOT_IN_PROGRESS.with(|stack| stack.borrow().contains(&guard_key)) {
+        meet_cycle();
         return None;
     }
     let _guard = IterSlotGuard::enter(guard_key);
@@ -3357,6 +3358,16 @@ thread_local! {
         const { RefCell::new(Vec::new()) };
 }
 
+thread_local! {
+    /// How often a query met itself and answered "unknown" for it. An operand that is unknown after
+    /// one of these is a cycle still converging, not a type the shell cannot tell.
+    static CYCLES_MET: Cell<usize> = const { Cell::new(0) };
+}
+
+fn meet_cycle() {
+    CYCLES_MET.with(|met| met.set(met.get().wrapping_add(1)));
+}
+
 struct ExprTypeGuard {
     key: (FileId, LuaSyntaxId),
 }
@@ -3419,6 +3430,7 @@ pub(crate) fn expr_type_of(
 ) -> TypeShell {
     let key = (file_id, expr_syntax);
     if EXPR_TYPE_IN_PROGRESS.with(|stack| stack.borrow().contains(&key)) {
+        meet_cycle();
         return TypeShell::None;
     }
     let _guard = ExprTypeGuard::enter(key);
@@ -3607,17 +3619,20 @@ fn expr_type_node(
                             }
                         }
 
-                        let left_may_self_refer = is_plain_read(&left);
-                        let left = expr_type(db, facts, file, config, left).first_result();
-                        // An unknown name or index read is the empty set, the identity that lets
-                        // `a = a or 1` converge. Any other unknown left operand (a call the shell
-                        // cannot resolve, an inner logical result), and an unknown right one,
-                        // means the shell cannot tell what passes, so the result is unknown.
-                        if left.is_unknown() && !left_may_self_refer {
-                            return TypeShell::None;
-                        }
-                        let right = expr_type(db, facts, file, config, right).first_result();
-                        if right.is_unknown() {
+                        // An operand's shell, and whether the shell cannot tell its type. Unknown in
+                        // a cycle is not that: it adds nothing, which lets
+                        // `t.n = t.n and t.n + 1 or 1` converge.
+                        let operand = |expr| {
+                            let met = CYCLES_MET.with(Cell::get);
+                            let shell = expr_type(db, facts, file, config, expr).first_result();
+                            let untold = shell.is_unknown() && met == CYCLES_MET.with(Cell::get);
+                            (shell, untold)
+                        };
+                        let plain_left = is_plain_read(&left);
+                        let (left, left_untold) = operand(left);
+                        let (right, right_untold) = operand(right);
+                        // Then the shell cannot tell what the expression gives: the VM decides.
+                        if right_untold || left_untold && !plain_left {
                             return TypeShell::None;
                         }
                         let mut shell = logical_left_part(&left, op == Some(BinaryOperator::OpOr));
@@ -3696,8 +3711,8 @@ fn length_type(operand: &TypeShell) -> TypeShell {
     }
 }
 
-/// A name or index read: the only operand whose unknown type may be a self-reference
-/// still converging (`a = a or 1`, `t.x = t.x or {}`), rather than "cannot tell".
+/// A name or index read. As the left operand of `and`/`or` it adds nothing when its type is unknown
+/// (`z or 1` is an integer).
 fn is_plain_read(expr: &LuaExpr) -> bool {
     match expr {
         LuaExpr::NameExpr(_) | LuaExpr::IndexExpr(_) => true,

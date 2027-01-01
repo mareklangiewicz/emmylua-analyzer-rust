@@ -552,4 +552,38 @@ mod test {
         assert_eq!(ws.expr_ty("named"), ws.ty("string"));
         assert_eq!(ws.expr_ty("labelled"), ws.ty("string"));
     }
+
+    /// A value that the expression itself is computed from adds nothing to it: a counter in a field
+    /// has the type of its other operands. That of a local may be unknown, but it is not nil.
+    #[test]
+    fn test_logical_self_reference_converges() {
+        let mut ws = VirtualWorkspace::new();
+        ws.def(
+            r#"
+            local S = {}
+            local count, idx, buf
+            local function next_id() count = count and count + 1 or 1 return count end
+            local function step() idx = idx and idx < 3 and idx + 1 or 1 return idx end
+            local function get_buf() buf = buf and buf.valid and buf or {} return buf end
+            local function bump() S.n = S.n and S.n + 1 or 1 return S.n end
+            local function depth(n) return n.p and depth(n.p) + 1 or 0 end
+
+            r_next_id = next_id()
+            r_step = step()
+            r_get_buf = get_buf()
+            r_bump = bump()
+            r_depth = depth({})
+            "#,
+        );
+        let expected = [("r_bump", "integer"), ("r_depth", "integer")];
+        let got = expected.map(|(name, _)| {
+            let ty = ws.expr_ty(name);
+            (name, ws.humanize_type(ty))
+        });
+        assert_eq!(got, expected.map(|(name, ty)| (name, ty.to_string())));
+        for name in ["r_next_id", "r_step", "r_get_buf"] {
+            let ty = ws.expr_ty(name);
+            assert!(!ty.is_nullable(), "{name}: {ty:?}");
+        }
+    }
 }
