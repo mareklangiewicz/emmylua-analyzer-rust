@@ -4,9 +4,10 @@ use super::{live_branches, same_member_access};
 use std::collections::HashSet;
 
 use emmylua_parser::{
-    BinaryOperator, LuaAstNode, LuaExpr, LuaIndexExpr, LuaSyntaxKind, LuaSyntaxNode, UnaryOperator,
+    BinaryOperator, LuaAstNode, LuaExpr, LuaIndexExpr, LuaLoopStat, LuaSyntaxKind, LuaSyntaxNode,
+    UnaryOperator,
 };
-use rowan::{TextRange, TextSize};
+use rowan::TextSize;
 
 use crate::semantic_db::flow::{FlowAntecedent, FlowId, FlowNodeKind, FlowTree, LuaClosureId};
 use crate::{LuaArrayLen, LuaType};
@@ -38,12 +39,11 @@ pub(super) struct PathProofs<G, A> {
 }
 
 /// Each incoming path must reach a guard (or an establishing assignment) in the same function
-/// before a goto boundary or entry point. A loop is walked through to what comes before it only when
-/// no loop that may run before the read writes it: the graph leads from a loop to its entry alone,
-/// so a write further down a body, in an earlier iteration, would be missed. `guard` says what a condition proves on its
-/// branch (`None`: it is no guard); callers decide which assignments are safe. A path that gets
-/// no further after a refining guard is proven by what refined it: that guard is nearer to the read
-/// than whatever stopped the walk. A branch that never reaches the read counts for nothing.
+/// before a goto boundary or entry point; a loop stops the walk only when [`loops_write`]. `guard`
+/// says what a condition proves on its branch (`None`: it is no guard); callers decide which
+/// assignments are safe. A path that gets no further after a refining guard is proven by what
+/// refined it: that guard is nearer to the read than whatever stopped the walk. A branch that never
+/// reaches the read counts for nothing.
 pub(super) fn guarded_on_all_paths<G: Clone, A>(
     model: &SemanticModel,
     index: &LuaIndexExpr,
@@ -60,7 +60,7 @@ pub(super) fn guarded_on_all_paths<G: Clone, A>(
     // A node, and the conditions that refined the value between it and the read.
     let mut pending = vec![(tree.get_flow_id_at(offset)?, Vec::<(FlowId, G)>::new())];
     let mut visited = HashSet::new();
-    let mut loops_write = None;
+    let mut written_in_loop = None;
     while let Some((current, mut refined)) = pending.pop() {
         let refined_at: Vec<FlowId> = refined.iter().map(|(flow, _)| *flow).collect();
         if !visited.insert((current, refined_at)) {
@@ -114,19 +114,8 @@ pub(super) fn guarded_on_all_paths<G: Clone, A>(
                     }
                 }
                 FlowNodeKind::LoopLabel => {
-                    let written = *loops_write.get_or_insert_with(|| {
-                        let end = loops_around(index.syntax())
-                            .last()
-                            .map_or(offset, |range| range.end());
-                        tree.assignments_between(closure.get_range().start(), end)
-                            .any(|(_, flow)| {
-                                flow_assign_stat(model, &tree, flow).is_none_or(|assign| {
-                                    loops_around(assign.syntax()).next().is_some()
-                                }) && !matches!(
-                                    check_assignment(&tree, flow),
-                                    Some(AssignStep::Continue)
-                                )
-                            })
+                    let written = *written_in_loop.get_or_insert_with(|| {
+                        loops_write(model, &tree, index, offset, &mut check_assignment)
                     });
                     if written {
                         return None;
@@ -152,20 +141,32 @@ pub(super) fn guarded_on_all_paths<G: Clone, A>(
     Some(proofs)
 }
 
-/// The ranges of the loops around `node` in its own function, innermost first.
-fn loops_around(node: &LuaSyntaxNode) -> impl Iterator<Item = TextRange> {
+/// Whether a loop that may run before the read at `offset` holds an assignment that
+/// `check_assignment` does not step over. The graph leads from a loop to its entry alone, so the walk
+/// itself would miss a write further down the body, run in an earlier iteration.
+fn loops_write<A>(
+    model: &SemanticModel,
+    tree: &FlowTree,
+    index: &LuaIndexExpr,
+    offset: TextSize,
+    mut check_assignment: impl FnMut(&FlowTree, FlowId) -> Option<AssignStep<A>>,
+) -> bool {
+    let start = LuaClosureId::from_node(index.syntax()).get_range().start();
+    let end = loops_around(index.syntax())
+        .last()
+        .map_or(offset, |outermost| outermost.get_range().end());
+    tree.assignments_between(start, end).any(|(_, flow)| {
+        let in_loop = flow_assign_stat(model, tree, flow)
+            .is_none_or(|assign| loops_around(assign.syntax()).next().is_some());
+        in_loop && !matches!(check_assignment(tree, flow), Some(AssignStep::Continue))
+    })
+}
+
+/// The loops around `node` in its own function, innermost first.
+fn loops_around(node: &LuaSyntaxNode) -> impl Iterator<Item = LuaLoopStat> {
     node.ancestors()
         .take_while(|node| node.kind() != LuaSyntaxKind::ClosureExpr.into())
-        .filter(|node| {
-            matches!(
-                node.kind().into(),
-                LuaSyntaxKind::WhileStat
-                    | LuaSyntaxKind::RepeatStat
-                    | LuaSyntaxKind::ForStat
-                    | LuaSyntaxKind::ForRangeStat
-            )
-        })
-        .map(|node| node.text_range())
+        .filter_map(LuaLoopStat::cast)
 }
 
 pub(crate) fn unparenthesized(mut expr: LuaExpr) -> Option<LuaExpr> {
